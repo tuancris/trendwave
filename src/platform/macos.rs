@@ -62,6 +62,8 @@ struct State {
     heading: Retained<AnyObject>,
     chart_play: Retained<AnyObject>,
     refresh: Retained<AnyObject>,
+    update_button: Retained<AnyObject>,
+    updates: crate::updates::Checker,
     playlist: Retained<AnyObject>,
     window: Retained<AnyObject>,
     media: RefCell<Controls>,
@@ -257,9 +259,23 @@ define_class!(
         #[unsafe(method(quitPlayer:))]
         fn quit(&self, _: &AnyObject) { self.terminate(); }
 
+        #[unsafe(method(checkUpdates:))]
+        fn updates(&self, _: &AnyObject) {
+            if let Some(state) = &*self.ivars().borrow() {
+                unsafe { set_text(&state.status, state.updates.click()); }
+            }
+        }
+
         #[unsafe(method(tick:))]
         fn tick(&self, _: &AnyObject) {
             if let Some(state) = &*self.ivars().borrow() {
+                if let Some(notice) = state.updates.poll() {
+                    unsafe {
+                        let title = text(&notice.label);
+                        let _: () = msg_send![&*state.update_button, setTitle: &*title];
+                        if let Some(status) = notice.status { set_text(&state.status, &status); }
+                    }
+                }
                 let mut media = state.media.borrow_mut();
                 while let Some(action) = media.next() {
                     use media_controls::Action::*;
@@ -571,6 +587,13 @@ pub fn run() {
             sel!(chooseLanguage:),
             rect(740.0, 582.0, 100.0, 33.0),
         );
+        let update_button = button(
+            &parent,
+            &controller,
+            crate::updates::button_label(),
+            sel!(checkUpdates:),
+            rect(532.0, 582.0, 96.0, 33.0),
+        );
         let refresh = button(
             &parent,
             &controller,
@@ -721,6 +744,8 @@ pub fn run() {
             heading,
             chart_play: play,
             refresh,
+            update_button,
+            updates: crate::updates::Checker::new(),
             playlist,
             window: window.clone(),
             media: RefCell::new(Controls::new(None)),

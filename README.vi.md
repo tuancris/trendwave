@@ -40,6 +40,10 @@ $env:TOKCONNECT_API_KEY = Read-Host "TokConnect API key" -MaskInput
 .\dist\trend-wave-windows-x64.exe
 ```
 
+## Cập nhật
+
+App kiểm tra GitHub Releases khi mở và mỗi 30 phút. Nút **Cập nhật** kiểm tra ngay. Khi có bản ổn định mới và file phù hợp, nút hiện số phiên bản. Bấm để mở link tải trong trình duyệt.
+
 ## Mã nguồn
 
 - **Windows** dùng Win32 và GDI, **macOS** dùng AppKit.

@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "trend-wave"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "embed-resource",
  "image",
@@ -2117,6 +2117,7 @@ dependencies = [
  "reqwest",
  "rodio",
  "scraper",
+ "semver",
  "serde",
  "serde_json",
  "souvlaki",

@@ -22,3 +22,6 @@ fn main() {
     #[cfg(not(any(windows, target_os = "macos")))]
     eprintln!("This desktop player supports Windows and macOS.");
 }
+
+#[cfg(any(windows, target_os = "macos"))]
+mod updates;

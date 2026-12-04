@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3
+
+- Check for stable GitHub Releases in the background and offer the matching download.
+
 ## 0.2.2
 
 - Render Windows text at the monitor's native DPI and rebuild fonts when moving between displays.

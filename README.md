@@ -31,6 +31,10 @@ Paste a public post link and use **Play link** for its standalone sound when ava
 
 MP3 conversion and M4A stream copy require a separate [FFmpeg build](https://ffmpeg.org/download.html) with LAME. Trend Wave looks for it beside the app or on PATH, or you can set `TREND_WAVE_FFMPEG` to its full path. On macOS it also checks the usual Homebrew binary locations. Playback, saving existing MP3 audio and reading the offline library need no FFmpeg.
 
+## Updates
+
+Trend Wave checks GitHub Releases at launch and every 30 minutes. **Updates** checks on demand. When a newer stable release has a matching download, the button shows its version and opens the installer, portable EXE, or DMG in your browser.
+
 ## Build
 
 Install [Rust stable](https://rustup.rs/), the Windows SDK and MSVC on Windows, or Xcode command-line tools on macOS.

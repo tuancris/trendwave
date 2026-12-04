@@ -52,6 +52,7 @@ const MIX: usize = 14;
 const TRAY: usize = 15;
 const TRENDING: usize = 16;
 const MORE: usize = 17;
+const UPDATE: usize = 18;
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const TOOLBAR: u32 = 0x001B1C1B;
 const ACCENT: u32 = 0x008FE7C2;
@@ -173,6 +174,8 @@ struct Window {
     toggle: HWND,
     chart_play: HWND,
     refresh: HWND,
+    update_button: HWND,
+    updates: crate::updates::Checker,
     previous: HWND,
     next: HWND,
     language: HWND,
@@ -348,6 +351,8 @@ unsafe fn create(hwnd: HWND) -> Window {
         chart,
         chart_play,
         refresh: button(hwnd, tr!("Refresh", "Làm mới"), REFRESH),
+        update_button: button(hwnd, crate::updates::button_label(), UPDATE),
+        updates: crate::updates::Checker::new(),
         previous: button(hwnd, tr!("Previous", "Bài trước"), PREVIOUS),
         next: button(hwnd, tr!("Next", "Bài sau"), NEXT),
         language: button(hwnd, tr!("Language", "Ngôn ngữ"), LANGUAGE),
@@ -415,6 +420,7 @@ unsafe fn resize(window: &Window, width: i32, height: i32, dpi: Dpi) {
     place(window.hero, margin, 16, 240, 36, 1);
     place(window.language, width - 120, 18, 94, 32, 1);
     place(window.refresh, width - 224, 18, 94, 32, 1);
+    place(window.update_button, width - 328, 18, 94, 32, 1);
     place(window.trending, margin, 67, card_width, 142, 1);
     place(
         window.favorites,
@@ -773,7 +779,8 @@ unsafe extern "system" fn handle_message(
                 let label = text_value(item.hwndItem, 100);
                 draw_label(item.hDC, &label, title, 0x00FFFFFF, false);
             } else {
-                let primary = w == TOGGLE;
+                let primary =
+                    w == TOGGLE || (w == UPDATE && text_value(item.hwndItem, 100).starts_with('↓'));
                 let in_player = matches!(w, PLAY | MIX | TOGGLE | PREVIOUS | NEXT | SAVE | MORE);
                 if in_player {
                     TOOLBAR_BRUSH.with(|brush| FillRect(item.hDC, &frame, *brush));
@@ -933,6 +940,13 @@ unsafe extern "system" fn handle_message(
                         InvalidateRect(hwnd, ptr::null(), 1);
                     }
                     WM_TIMER => {
+                        if let Some(notice) = window.updates.poll() {
+                            SetWindowTextW(window.update_button, wide(&notice.label).as_ptr());
+                            InvalidateRect(window.update_button, ptr::null(), 0);
+                            if let Some(status) = notice.status {
+                                SetWindowTextW(window.status, wide(&status).as_ptr());
+                            }
+                        }
                         let mut media = window.media.borrow_mut();
                         while let Some(action) = media.next() {
                             use media_controls::Action::*;
@@ -999,6 +1013,9 @@ unsafe extern "system" fn handle_message(
                         TRENDING => {
                             window.model.show_trending();
                             refresh_chart(window);
+                        }
+                        UPDATE => {
+                            SetWindowTextW(window.status, wide(window.updates.click()).as_ptr());
                         }
                         MORE => {
                             let mut frame = mem::zeroed();
