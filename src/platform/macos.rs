@@ -12,7 +12,12 @@ use objc2::{
     sel, AnyThread, DefinedClass,
 };
 
-use crate::model::Model;
+use crate::{
+    catalog::SourceMode,
+    library::{self, Quality},
+    media_controls::{self, Controls},
+    model::Model,
+};
 
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {}
@@ -55,6 +60,9 @@ struct State {
     heading: Retained<AnyObject>,
     chart_play: Retained<AnyObject>,
     refresh: Retained<AnyObject>,
+    playlist: Retained<AnyObject>,
+    window: Retained<AnyObject>,
+    media: RefCell<Controls>,
 }
 
 define_class!(
@@ -147,9 +155,106 @@ define_class!(
             }
         }
 
+        #[unsafe(method(toggleLibrary:))]
+        fn library(&self, _: &AnyObject) {
+            if let Some(state) = &*self.ivars().borrow() {
+                state.model.toggle_library();
+                unsafe { refresh_chart(&state.chart, &state.heading, &state.chart_play, &state.model); }
+            }
+        }
+
+        #[unsafe(method(openPlaylist:))]
+        fn open_playlist(&self, _: &AnyObject) {
+            if let Some(state) = &*self.ivars().borrow() {
+                unsafe {
+                    let name = field_string(&state.playlist);
+                    if name.trim().is_empty() {
+                        if let Some(name) = choose_playlist() { state.model.playlist(&name); }
+                    } else { state.model.playlist(&name); }
+                    refresh_chart(&state.chart, &state.heading, &state.chart_play, &state.model);
+                }
+            }
+        }
+
+        #[unsafe(method(openFiles:))]
+        fn folder(&self, _: &AnyObject) {
+            if let Err(error) = library::open() {
+                if let Some(state) = &*self.ivars().borrow() {
+                    unsafe { set_text(&state.status, &error); }
+                }
+            }
+        }
+
+        #[unsafe(method(playMix:))]
+        fn mix(&self, _: &AnyObject) {
+            if let Some(state) = &*self.ivars().borrow() {
+                unsafe {
+                    let link = field_string(&state.input);
+                    if !link.trim().is_empty() && link.len() <= 2048 { state.model.play_video(link); }
+                    else { set_text(&state.status, tr!("Enter a TikTok URL.", "Dán link TikTok.")); }
+                }
+            }
+        }
+
+        #[unsafe(method(saveAudio:))]
+        fn save(&self, _: &AnyObject) {
+            let choice = unsafe { save_choice() };
+            if let (Some((mode, quality)), Some(state)) = (choice, &*self.ivars().borrow()) {
+                unsafe {
+                    let result = state.model.save(&field_string(&state.playlist), &field_string(&state.input), mode, quality);
+                    set_text(&state.status, result);
+                    refresh_chart(&state.chart, &state.heading, &state.chart_play, &state.model);
+                }
+            }
+        }
+
+        #[unsafe(method(restoreWindow:))]
+        fn restore(&self, _: &AnyObject) {
+            if let Some(state) = &*self.ivars().borrow() {
+                unsafe {
+                    let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+                    let _: () = msg_send![&*state.window, deminiaturize: self];
+                    let _: () = msg_send![&*state.window, makeKeyAndOrderFront: self];
+                    let _: () = msg_send![&*app, activateIgnoringOtherApps: true];
+                }
+            }
+        }
+
+        #[unsafe(method(hideWindow:))]
+        fn hide(&self, _: &AnyObject) {
+            if let Some(state) = &*self.ivars().borrow() {
+                unsafe { let _: () = msg_send![&*state.window, orderOut: self]; }
+            }
+        }
+
+        #[unsafe(method(quitPlayer:))]
+        fn quit(&self, _: &AnyObject) { self.terminate(); }
+
         #[unsafe(method(tick:))]
         fn tick(&self, _: &AnyObject) {
             if let Some(state) = &*self.ivars().borrow() {
+                let mut media = state.media.borrow_mut();
+                while let Some(action) = media.next() {
+                    use media_controls::Action::*;
+                    match action {
+                        Play => state.model.audio.set_playing(true),
+                        Pause => state.model.audio.set_playing(false),
+                        Toggle => state.model.audio.toggle(),
+                        Next => self.step(1),
+                        Previous => self.step(-1),
+                    }
+                }
+                if let Some((title, position, playing)) = state.model.now_playing() {
+                    media.update(&title, playing, position);
+                } else { media.stop(); }
+            }
+            if let Some(state) = &*self.ivars().borrow() {
+                if let Some((message, rows)) = state.model.poll_library() {
+                    unsafe {
+                        set_text(&state.status, &message);
+                        if rows { refresh_chart(&state.chart, &state.heading, &state.chart_play, &state.model); }
+                    }
+                }
                 if state.model.poll_chart() {
                     unsafe {
                         refresh_chart(&state.chart, &state.heading, &state.chart_play, &state.model);
@@ -165,16 +270,21 @@ define_class!(
         }
 
         #[unsafe(method(windowWillClose:))]
-        fn window_will_close(&self, _: &AnyObject) {
-            unsafe {
-                let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
-                let _: () = msg_send![&*app, terminate: self];
-            }
-        }
+        fn window_will_close(&self, _: &AnyObject) { self.terminate(); }
     }
 );
 
 impl Controller {
+    fn terminate(&self) {
+        if let Some(state) = &*self.ivars().borrow() {
+            state.model.remember_position(true);
+        }
+        unsafe {
+            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![&*app, terminate: self];
+        }
+    }
+
     fn step(&self, offset: isize) {
         if let Some(state) = &*self.ivars().borrow() {
             unsafe {
@@ -190,6 +300,107 @@ impl Controller {
 unsafe fn text(value: &str) -> Retained<AnyObject> {
     let value = CString::new(value.replace('\0', "")).expect("internal NUL removed");
     msg_send![class!(NSString), stringWithUTF8String: value.as_ptr()]
+}
+
+unsafe fn field_string(field: &AnyObject) -> String {
+    let value: Retained<AnyObject> = msg_send![field, stringValue];
+    let ptr: *const std::ffi::c_char = msg_send![&*value, UTF8String];
+    if ptr.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(ptr).to_string_lossy().into_owned()
+    }
+}
+
+unsafe fn choose_playlist() -> Option<String> {
+    let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+    let title = text(tr!("Open playlist", "Mở playlist"));
+    let _: () = msg_send![&*alert, setMessageText: &*title];
+    let names = library::playlists();
+    let items: Allocated<AnyObject> = msg_send![class!(NSPopUpButton), alloc];
+    let items: Retained<AnyObject> =
+        msg_send![items, initWithFrame: rect(0.0, 0.0, 250.0, 34.0), pullsDown: false];
+    for name in std::iter::once(tr!("All favorites", "Tất cả bài yêu thích"))
+        .chain(names.iter().map(String::as_str))
+    {
+        let label = text(name);
+        let _: () = msg_send![&*items, addItemWithTitle: &*label];
+    }
+    let _: () = msg_send![&*alert, setAccessoryView: &*items];
+    for label in [tr!("Open", "Mở"), tr!("Cancel", "Hủy")] {
+        let label = text(label);
+        let _: Retained<AnyObject> = msg_send![&*alert, addButtonWithTitle: &*label];
+    }
+    let response: isize = msg_send![&*alert, runModal];
+    if response != 1000 {
+        return None;
+    }
+    let index: isize = msg_send![&*items, indexOfSelectedItem];
+    Some(
+        usize::try_from(index - 1)
+            .ok()
+            .and_then(|index| names.get(index))
+            .cloned()
+            .unwrap_or_default(),
+    )
+}
+
+unsafe fn save_choice() -> Option<(SourceMode, Quality)> {
+    let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+    let title = text(tr!("Save audio to Favorites", "Lưu audio vào Yêu thích"));
+    let _: () = msg_send![&*alert, setMessageText: &*title];
+    for label in [
+        tr!("Original quality", "Chất lượng gốc"),
+        tr!("MP3 HQ · Standalone sound", "MP3 HQ · Sound riêng"),
+        tr!("MP3 HQ · Video edit", "MP3 HQ · Bản edit"),
+        tr!("Video edit · Original quality", "Bản edit · Chất lượng gốc"),
+        tr!("Cancel", "Hủy"),
+    ] {
+        let title = text(label);
+        let _: Retained<AnyObject> = msg_send![&*alert, addButtonWithTitle: &*title];
+    }
+    let response: isize = msg_send![&*alert, runModal];
+    match response {
+        1000 => Some((SourceMode::PreferSound, Quality::Original)),
+        1001 => Some((SourceMode::SoundOnly, Quality::Mp3)),
+        1002 => Some((SourceMode::VideoOnly, Quality::Mp3)),
+        1003 => Some((SourceMode::VideoOnly, Quality::Original)),
+        _ => None,
+    }
+}
+
+unsafe fn status_menu(controller: &Controller) -> Retained<AnyObject> {
+    let bar: Retained<AnyObject> = msg_send![class!(NSStatusBar), systemStatusBar];
+    let item: Retained<AnyObject> = msg_send![&*bar, statusItemWithLength: -1.0f64];
+    let button: Retained<AnyObject> = msg_send![&*item, button];
+    let title = text("♪");
+    let _: () = msg_send![&*button, setTitle: &*title];
+    let tooltip = text("Trend Wave");
+    let _: () = msg_send![&*button, setToolTip: &*tooltip];
+    let menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
+    let empty = text("");
+    for (label, action) in [
+        (
+            tr!("Open Trend Wave", "Mở Trend Wave"),
+            sel!(restoreWindow:),
+        ),
+        (
+            tr!("Play / Pause", "Phát / Tạm dừng"),
+            sel!(togglePlayback:),
+        ),
+        (tr!("Previous", "Bài trước"), sel!(previousTrack:)),
+        (tr!("Next", "Bài sau"), sel!(nextTrack:)),
+        (tr!("Quit", "Thoát"), sel!(quitPlayer:)),
+    ] {
+        let row: Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
+        let label = text(label);
+        let row: Retained<AnyObject> =
+            msg_send![row, initWithTitle: &*label, action: action, keyEquivalent: &*empty];
+        let _: () = msg_send![&*row, setTarget: controller];
+        let _: () = msg_send![&*menu, addItem: &*row];
+    }
+    let _: () = msg_send![&*item, setMenu: &*menu];
+    item
 }
 
 unsafe fn set_text(control: &AnyObject, value: &str) {
@@ -251,7 +462,7 @@ pub fn run() {
         let _: bool = msg_send![&*app, setActivationPolicy: 0isize];
         let window: Allocated<AnyObject> = msg_send![class!(NSWindow), alloc];
         let window: Retained<AnyObject> = msg_send![
-            window, initWithContentRect: rect(0.0, 0.0, 720.0, 345.0),
+            window, initWithContentRect: rect(0.0, 0.0, 720.0, 440.0),
             styleMask: 7usize, backing: 2usize, defer: false
         ];
         let _: () = msg_send![&*window, setReleasedWhenClosed: false];
@@ -268,23 +479,24 @@ pub fn run() {
         let controller = Controller::alloc().set_ivars(RefCell::new(None));
         let controller: Retained<Controller> = msg_send![super(controller), init];
         let _: () = msg_send![&*window, setDelegate: &*controller];
+        let _: () = msg_send![&*app, setDelegate: &*controller];
 
-        panel(&parent, rect(12.0, 234.0, 696.0, 101.0));
-        panel(&parent, rect(12.0, 15.0, 696.0, 162.0));
+        panel(&parent, rect(12.0, 329.0, 696.0, 101.0));
+        panel(&parent, rect(12.0, 15.0, 696.0, 188.0));
         let model = Model::new();
         button(
             &parent,
             &controller,
             tr!("Language", "Ngôn ngữ"),
             sel!(chooseLanguage:),
-            rect(602.0, 288.0, 98.0, 32.0),
+            rect(602.0, 383.0, 98.0, 32.0),
         );
         let hero_text = text("Trend Wave");
         let hero: Retained<AnyObject> =
             msg_send![class!(NSTextField), labelWithString: &*hero_text];
         let font: Retained<AnyObject> = msg_send![class!(NSFont), boldSystemFontOfSize: 30.0f64];
         let _: () = msg_send![&*hero, setFont: &*font];
-        place(&parent, &hero, rect(20.0, 280.0, 680.0, 45.0));
+        place(&parent, &hero, rect(20.0, 375.0, 680.0, 45.0));
         let empty = text("");
         let input: Retained<AnyObject> =
             msg_send![class!(NSTextField), textFieldWithString: &*empty];
@@ -293,13 +505,13 @@ pub fn run() {
             "Dán link video, bài ảnh hoặc sound TikTok"
         ));
         let _: () = msg_send![&*input, setPlaceholderString: &*placeholder];
-        place(&parent, &input, rect(20.0, 32.0, 465.0, 26.0));
+        place(&parent, &input, rect(20.0, 32.0, 350.0, 26.0));
         button(
             &parent,
             &controller,
             tr!("Play link", "Phát link"),
             sel!(playLink:),
-            rect(492.0, 28.0, 96.0, 32.0),
+            rect(378.0, 28.0, 98.0, 32.0),
         );
         button(
             &parent,
@@ -313,25 +525,25 @@ pub fn run() {
 
         let heading = text(&model.heading());
         let label: Retained<AnyObject> = msg_send![class!(NSTextField), labelWithString: &*heading];
-        place(&parent, &label, rect(20.0, 243.0, 570.0, 25.0));
+        place(&parent, &label, rect(20.0, 338.0, 570.0, 25.0));
         let chart: Allocated<AnyObject> = msg_send![class!(NSPopUpButton), alloc];
         let chart: Retained<AnyObject> = msg_send![
-            chart, initWithFrame: rect(20.0, 190.0, 520.0, 34.0), pullsDown: false
+            chart, initWithFrame: rect(20.0, 232.0, 520.0, 34.0), pullsDown: false
         ];
-        place(&parent, &chart, rect(20.0, 190.0, 520.0, 34.0));
+        place(&parent, &chart, rect(20.0, 232.0, 520.0, 34.0));
         let play = button(
             &parent,
             &controller,
             tr!("Play selected", "Phát bài đã chọn"),
             sel!(playChart:),
-            rect(552.0, 190.0, 148.0, 34.0),
+            rect(552.0, 232.0, 148.0, 34.0),
         );
         let refresh = button(
             &parent,
             &controller,
             tr!("Refresh", "Làm mới"),
             sel!(refreshChart:),
-            rect(602.0, 238.0, 98.0, 32.0),
+            rect(602.0, 333.0, 98.0, 32.0),
         );
         button(
             &parent,
@@ -354,7 +566,55 @@ pub fn run() {
             sel!(retryTrack:),
             rect(220.0, 137.0, 92.0, 32.0),
         );
+        button(
+            &parent,
+            &controller,
+            tr!("Play edit", "Phát bản edit"),
+            sel!(playMix:),
+            rect(484.0, 28.0, 106.0, 32.0),
+        );
+        button(
+            &parent,
+            &controller,
+            tr!("Save audio…", "Lưu audio…"),
+            sel!(saveAudio:),
+            rect(326.0, 137.0, 115.0, 32.0),
+        );
+        button(
+            &parent,
+            &controller,
+            tr!("To menu bar", "Thu vào thanh menu"),
+            sel!(hideWindow:),
+            rect(535.0, 137.0, 165.0, 32.0),
+        );
+        button(
+            &parent,
+            &controller,
+            tr!("Trending / Favorites", "Trending / Yêu thích"),
+            sel!(toggleLibrary:),
+            rect(20.0, 280.0, 158.0, 32.0),
+        );
+        let playlist: Retained<AnyObject> =
+            msg_send![class!(NSTextField), textFieldWithString: &*empty];
+        let placeholder = text(tr!("Playlist name (optional)", "Tên playlist (tùy chọn)"));
+        let _: () = msg_send![&*playlist, setPlaceholderString: &*placeholder];
+        place(&parent, &playlist, rect(184.0, 284.0, 288.0, 24.0));
+        button(
+            &parent,
+            &controller,
+            tr!("Open playlist", "Mở playlist"),
+            sel!(openPlaylist:),
+            rect(478.0, 280.0, 106.0, 32.0),
+        );
+        button(
+            &parent,
+            &controller,
+            tr!("Open files", "Mở thư mục"),
+            sel!(openFiles:),
+            rect(590.0, 280.0, 110.0, 32.0),
+        );
         refresh_chart(&chart, &label, &play, &model);
+        let _status_item = status_menu(&controller);
         *controller.ivars().borrow_mut() = Some(State {
             model,
             input,
@@ -363,6 +623,9 @@ pub fn run() {
             heading: label,
             chart_play: play,
             refresh,
+            playlist,
+            window: window.clone(),
+            media: RefCell::new(Controls::new(None)),
         });
         let timer: Retained<AnyObject> = msg_send![
             class!(NSTimer), scheduledTimerWithTimeInterval: 0.16f64,

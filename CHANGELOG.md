@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Offline Favorites with local audio files, source links and named playlists.
+- Standalone sound, original video mix, MP3 V0 export and stream-copy options.
+- Resume position for downloaded tracks and media-control integration.
+- Windows notification-area controls and macOS menu-bar controls.
+
 ## 0.1.1
 
 - English and Vietnamese UI, including loading states and playback errors.

@@ -22,14 +22,18 @@ impl Language {
     }
 }
 
-fn file() -> Option<PathBuf> {
+pub fn settings_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let directory = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
     #[cfg(target_os = "macos")]
     let directory = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support");
     #[cfg(not(any(windows, target_os = "macos")))]
     let directory = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME")?);
-    Some(directory.join("Trend Wave").join("language.txt"))
+    Some(directory.join("Trend Wave"))
+}
+
+fn file() -> Option<PathBuf> {
+    Some(settings_dir()?.join("language.txt"))
 }
 
 pub fn current() -> Language {

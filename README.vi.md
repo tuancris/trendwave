@@ -18,6 +18,17 @@ Trang [Trending TikTok Music trên Discover](https://www.tiktok.com/discover/tre
 
 **Làm mới** cập nhật bảng ngay trong app. Nếu mạng lỗi, app vẫn giữ danh sách đã tải. Thanh điều khiển có **Bài trước**, **Bài sau**, **Thử lại** và dòng trạng thái kèm tên bài.
 
+## Yêu thích, playlist và MP3
+
+Dán link TikTok rồi bấm **Phát link** để nghe sound riêng nếu có, hoặc **Phát bản edit** để nghe đúng phần audio trong video. **Lưu audio…** dùng bài đang phát, hoặc link trong ô nhập nếu chưa mở bài nào.
+
+- **Giữ chất lượng gốc** lưu nguyên MP3. Nếu nguồn là audio trong MP4 và có FFmpeg, app tách sang M4A mà không mã hóa lại khi codec tương thích. Nếu chưa tách được, app có thể giữ MP4 gốc để phát audio ngoại tuyến.
+- **MP3 HQ** chuyển mã bằng LAME VBR V0 khi cần. Nếu nguồn đã là MP3, app lưu nguyên tệp. Chọn **Sound riêng** hoặc **Bản edit** trong menu.
+- Bấm **Trending / Yêu thích** để mở album. Nhập tên playlist trước khi lưu để tạo playlist hoặc thêm bài. Xóa tên trong ô rồi bấm **Mở playlist** để chọn playlist đã lưu. Bài offline lưu lại vị trí nghe dở.
+- **Mở thư mục** để lấy tệp đã lưu. **Thu vào khay** trên Windows hoặc **Thu vào thanh menu** trên macOS giữ phát nền, với nút điều khiển từ menu hệ thống. App cũng đăng ký các nút media với hệ điều hành.
+
+Để chuyển sang MP3 hoặc tách M4A, dùng [FFmpeg](https://ffmpeg.org/download.html) có LAME. Đặt FFmpeg cạnh executable, thêm vào PATH, hoặc đặt biến `TREND_WAVE_FFMPEG` thành đường dẫn đầy đủ. macOS cũng tìm ở các thư mục Homebrew phổ biến. Nghe và lưu sound đã là MP3 không cần FFmpeg.
+
 ## Khi sound không có audio trên trang công khai
 
 Nếu TikTok không trả audio cho trang sound, app có thể gọi [TokConnect API](https://tokconnect.com/docs/api/sounds-hashtags-places/) để tìm một video dùng đúng sound. Tích hợp này cần API key riêng của bạn và có thể dùng credit mỗi lần tra cứu. Cài đặt trong biến môi trường `TOKCONNECT_API_KEY` trước khi mở app. Chỉ ID sound được gửi cho dịch vụ đó. Ô dán link bài đăng vẫn hoạt động độc lập.

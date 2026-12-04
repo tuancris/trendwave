@@ -20,6 +20,17 @@ When the public sound page does not provide audio, configure your own `TOKCONNEC
 
 **Refresh** updates the chart while retaining the last successful list if the request fails. Use previous, next or retry in the player controls. The status line shows the selected track and playback result.
 
+## Favorites, playlists and MP3
+
+Paste a public post link and use **Play link** for its standalone sound when available, or **Play edit** for the audio mixed into the video. **Save audio…** uses the current track, or the pasted link if you have not played a track yet.
+
+- **Original quality** preserves an original MP3, or extracts the audio stream to M4A without re-encoding when FFmpeg can remux it. If a video cannot be remuxed, Trend Wave can keep the original MP4 for offline audio playback.
+- **MP3 HQ** uses LAME VBR V0 when conversion is needed. An existing MP3 is saved byte-for-byte. Choose **Standalone sound** or **Video edit** in the save menu.
+- Use **Trending / Favorites** to switch the list. Type a playlist name before saving to create it or add a track. Clear the name and use **Open playlist** to see saved playlists. Choose a saved track to resume its last stored position.
+- **Open files** shows the local library. **To tray** on Windows or **To menu bar** on macOS hides the player with playback available from the system menu. The player also advertises play, pause and track navigation through OS media controls.
+
+MP3 conversion and M4A stream copy require a separate [FFmpeg build](https://ffmpeg.org/download.html) with LAME. Trend Wave looks for it beside the app or on PATH, or you can set `TREND_WAVE_FFMPEG` to its full path. On macOS it also checks the usual Homebrew binary locations. Playback, saving existing MP3 audio and reading the offline library need no FFmpeg.
+
 ## Build
 
 Install [Rust stable](https://rustup.rs/), the Windows SDK and MSVC on Windows, or Xcode command-line tools on macOS.

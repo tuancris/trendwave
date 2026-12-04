@@ -4,6 +4,9 @@ mod audio;
 mod catalog;
 mod discovery;
 mod language;
+mod library;
+#[cfg(any(windows, target_os = "macos"))]
+mod media_controls;
 mod model;
 
 #[cfg(target_os = "macos")]

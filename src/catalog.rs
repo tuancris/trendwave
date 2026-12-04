@@ -148,6 +148,22 @@ pub(crate) fn read(response: Response, limit: u64) -> Result<Vec<u8>> {
 pub enum MediaKind {
     Sound,
     Video,
+    Offline,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SourceMode {
+    PreferSound,
+    SoundOnly,
+    VideoOnly,
+}
+
+pub struct Media {
+    pub bytes: Vec<u8>,
+    pub kind: MediaKind,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub url: String,
 }
 
 fn metadata(html: &str) -> Option<Value> {
@@ -158,20 +174,24 @@ fn metadata(html: &str) -> Option<Value> {
 }
 
 fn fetch_page_with_system_curl(url: &Url) -> Option<Value> {
+    let output = fetch_with_system_curl(url, None, PAGE_LIMIT)?;
+    metadata(std::str::from_utf8(&output).ok()?)
+}
+
+fn fetch_with_system_curl(url: &Url, referer: Option<&Url>, limit: u64) -> Option<Vec<u8>> {
     #[cfg(windows)]
     let curl = std::path::PathBuf::from(std::env::var_os("SystemRoot")?)
         .join("System32")
         .join("curl.exe");
     #[cfg(not(windows))]
     let curl = "/usr/bin/curl";
-
     let mut command = std::process::Command::new(curl);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let output = command
+    command
         .args([
             "-q",
             "--fail",
@@ -179,16 +199,13 @@ fn fetch_page_with_system_curl(url: &Url) -> Option<Value> {
             "--max-time",
             "12",
             "--max-filesize",
-            "8388608",
-            "--",
         ])
-        .arg(url.as_str())
-        .output()
-        .ok()?;
-    if !output.status.success() || output.stdout.len() as u64 > PAGE_LIMIT {
-        return None;
+        .arg(limit.to_string());
+    if let Some(referer) = referer {
+        command.arg("--referer").arg(referer.as_str());
     }
-    metadata(std::str::from_utf8(&output.stdout).ok()?)
+    let output = command.arg("--").arg(url.as_str()).output().ok()?;
+    (output.status.success() && output.stdout.len() as u64 <= limit).then_some(output.stdout)
 }
 
 pub fn sound_id(raw: &str) -> Option<String> {
@@ -247,7 +264,7 @@ fn post_for_sound(id: &str) -> Result<Url> {
         })
 }
 
-pub fn load_audio(input: &str) -> Result<(Vec<u8>, MediaKind)> {
+pub fn load_media(input: &str, mode: SourceMode) -> Result<Media> {
     let url = Url::parse(input.trim())
         .map_err(|_| tr!("Enter a complete TikTok link.", "Dán link TikTok đầy đủ."))?;
     if !page_allowed(&url) {
@@ -258,16 +275,18 @@ pub fn load_audio(input: &str) -> Result<(Vec<u8>, MediaKind)> {
         .into());
     }
     let requested_sound = sound_id(input.trim());
-    match load_page_audio(url, requested_sound.as_deref()) {
+    match load_page_audio(url, requested_sound.as_deref(), mode) {
         Ok(result) => Ok(result),
         Err(error) => match requested_sound {
-            Some(id) => load_page_audio(post_for_sound(&id)?, Some(&id)),
-            None => Err(error),
+            Some(id) if mode != SourceMode::VideoOnly => {
+                load_page_audio(post_for_sound(&id)?, Some(&id), mode)
+            }
+            _ => Err(error),
         },
     }
 }
 
-fn load_page_audio(url: Url, requested_sound: Option<&str>) -> Result<(Vec<u8>, MediaKind)> {
+fn load_page_audio(url: Url, requested_sound: Option<&str>, mode: SourceMode) -> Result<Media> {
     let response = client(page_allowed)?.get(url).send().map_err(|_| {
         tr!(
             "Could not open the TikTok post.",
@@ -277,12 +296,15 @@ fn load_page_audio(url: Url, requested_sound: Option<&str>) -> Result<(Vec<u8>, 
     let referer = response.url().clone();
     let html = String::from_utf8(read(response, PAGE_LIMIT)?)
         .map_err(|_| tr!("Invalid TikTok page.", "Trang TikTok không hợp lệ."))?;
-    let data = metadata(&html)
-        .or_else(|| fetch_page_with_system_curl(&referer))
-        .ok_or(tr!(
-            "TikTok returned no public metadata for this link.",
-            "TikTok không trả metadata công khai cho link này."
-        ))?;
+    let data = if mode == SourceMode::VideoOnly {
+        fetch_page_with_system_curl(&referer).or_else(|| metadata(&html))
+    } else {
+        metadata(&html).or_else(|| fetch_page_with_system_curl(&referer))
+    }
+    .ok_or(tr!(
+        "TikTok returned no public metadata for this link.",
+        "TikTok không trả metadata công khai cho link này."
+    ))?;
     let client = client(media_allowed)?;
     let item = "/__DEFAULT_SCOPE__/webapp.video-detail/itemInfo/itemStruct";
     let photo = "/__DEFAULT_SCOPE__/webapp.photo-detail/itemInfo/itemStruct";
@@ -292,7 +314,20 @@ fn load_page_audio(url: Url, requested_sound: Option<&str>) -> Result<(Vec<u8>, 
         (format!("{photo}/music/playUrl"), MediaKind::Sound),
         (sound.into(), MediaKind::Sound),
         (format!("{item}/video/playAddr"), MediaKind::Video),
+        (
+            format!("{item}/video/PlayAddrStruct/UrlList"),
+            MediaKind::Video,
+        ),
+        (
+            format!("{item}/video/bitrateInfo/0/PlayAddr/UrlList"),
+            MediaKind::Video,
+        ),
     ] {
+        if (mode == SourceMode::SoundOnly && matches!(kind, MediaKind::Video))
+            || (mode == SourceMode::VideoOnly && matches!(kind, MediaKind::Sound))
+        {
+            continue;
+        }
         if let Some(expected) = requested_sound {
             if matches!(kind, MediaKind::Video)
                 || data
@@ -303,22 +338,64 @@ fn load_page_audio(url: Url, requested_sound: Option<&str>) -> Result<(Vec<u8>, 
                 continue;
             }
         }
-        let Some(url) = data
-            .pointer(&path)
-            .and_then(Value::as_str)
-            .and_then(|raw| Url::parse(raw).ok())
-        else {
+        let Some(candidate) = data.pointer(&path) else {
             continue;
         };
-        if !media_allowed(&url) {
-            continue;
-        }
-        let request = client.get(url).header("Referer", referer.as_str());
-        if let Ok(response) = request.send() {
-            if let Ok(bytes) = read(response, MEDIA_LIMIT) {
-                if !bytes.is_empty() {
-                    return Ok((bytes, kind));
+        let urls: Vec<&str> = if let Some(url) = candidate.as_str() {
+            vec![url]
+        } else {
+            candidate
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .take(4)
+                .collect()
+        };
+        for raw in urls {
+            let Some(url) = Url::parse(raw).ok().filter(media_allowed) else {
+                continue;
+            };
+            let request = client.get(url.clone()).header("Referer", referer.as_str());
+            let bytes = request
+                .send()
+                .ok()
+                .and_then(|response| read(response, MEDIA_LIMIT).ok())
+                .filter(|bytes| {
+                    !bytes.is_empty()
+                        && (!matches!(kind, MediaKind::Video) || bytes.get(4..8) == Some(b"ftyp"))
+                });
+            let bytes = bytes.or_else(|| {
+                if matches!(kind, MediaKind::Video) && url.host_str() == Some("www.tiktok.com") {
+                    fetch_with_system_curl(&url, Some(&referer), MEDIA_LIMIT)
+                        .filter(|bytes| bytes.get(4..8) == Some(b"ftyp"))
+                } else {
+                    None
                 }
+            });
+            if let Some(bytes) = bytes {
+                let (title, artist) = if matches!(kind, MediaKind::Sound) {
+                    let base = path.trim_end_matches("/playUrl");
+                    (
+                        field(&data, &format!("{base}/title")),
+                        field(&data, &format!("{base}/authorName")),
+                    )
+                } else {
+                    (
+                        field(&data, &format!("{item}/desc")),
+                        field(&data, &format!("{item}/author/nickname")),
+                    )
+                };
+                let mut canonical = referer.clone();
+                canonical.set_query(None);
+                canonical.set_fragment(None);
+                return Ok(Media {
+                    bytes,
+                    kind,
+                    title,
+                    artist,
+                    url: canonical.into(),
+                });
             }
         }
     }
@@ -329,6 +406,11 @@ fn load_page_audio(url: Url, requested_sound: Option<&str>) -> Result<(Vec<u8>, 
     .into())
 }
 
+fn field(data: &Value, path: &str) -> Option<String> {
+    let value = data.pointer(path)?.as_str()?.trim();
+    (!value.is_empty()).then(|| value.chars().take(180).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,7 +419,9 @@ mod tests {
     #[ignore = "requires internet and current public availability"]
     fn resolves_and_decodes_public_sound() {
         let url = std::env::var("TIKTOK_TEST_URL").expect("set TIKTOK_TEST_URL");
-        let (bytes, _) = load_audio(&url).expect("public media");
+        let bytes = load_media(&url, SourceMode::PreferSound)
+            .expect("public media")
+            .bytes;
         let mut decoder =
             rodio::Decoder::try_from(std::io::Cursor::new(bytes)).expect("MP3 or MP4");
         assert!(decoder.next().is_some());
