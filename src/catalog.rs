@@ -1,0 +1,311 @@
+use std::{io::Read, path::Path, time::Duration};
+
+use reqwest::blocking::{Client, Response};
+use serde::Deserialize;
+use serde_json::Value;
+use url::Url;
+
+pub type Result<T> = std::result::Result<T, String>;
+const PAGE_LIMIT: u64 = 8 * 1024 * 1024;
+const MEDIA_LIMIT: u64 = 48 * 1024 * 1024;
+
+#[derive(Deserialize)]
+pub struct Chart {
+    pub source: String,
+    pub region: String,
+    pub date: String,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+pub struct Entry {
+    pub rank: u8,
+    pub title: String,
+    pub url: String,
+}
+
+impl Chart {
+    pub fn load(path: &Path) -> Result<Self> {
+        let file = std::fs::File::open(path).map_err(|_| "Chưa có chart.json cạnh app.")?;
+        let mut chart: Self = serde_json::from_reader(file.take(256 * 1024))
+            .map_err(|_| "chart.json không hợp lệ.")?;
+        if chart.region.trim().is_empty()
+            || chart.date.trim().is_empty()
+            || chart.source.trim().is_empty()
+        {
+            return Err("Bảng xếp hạng cần có nguồn, khu vực và ngày.".into());
+        }
+        chart.entries.sort_by_key(|entry| entry.rank);
+        if chart.entries.len() > 100
+            || chart
+                .entries
+                .windows(2)
+                .any(|pair| pair[0].rank == pair[1].rank)
+            || chart.entries.iter().any(|entry| {
+                !(1..=100).contains(&entry.rank)
+                    || entry.title.trim().is_empty()
+                    || !Url::parse(&entry.url).is_ok_and(|url| page_allowed(&url))
+            })
+        {
+            return Err("Hạng hoặc link TikTok trong chart.json không hợp lệ.".into());
+        }
+        Ok(chart)
+    }
+}
+
+fn https(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+}
+
+fn page_allowed(url: &Url) -> bool {
+    https(url)
+        && matches!(
+            url.host_str(),
+            Some("www.tiktok.com" | "tiktok.com" | "vm.tiktok.com" | "vt.tiktok.com")
+        )
+}
+
+fn media_allowed(url: &Url) -> bool {
+    https(url)
+        && url.host_str().is_some_and(|host| {
+            [
+                "tiktok.com",
+                "tiktokcdn.com",
+                "tiktokcdn-us.com",
+                "tiktokv.com",
+                "byteoversea.com",
+                "ibyteimg.com",
+                "ibytedtos.com",
+                "muscdn.com",
+            ]
+            .iter()
+            .any(|domain| {
+                host == *domain
+                    || host
+                        .strip_suffix(domain)
+                        .is_some_and(|prefix| prefix.ends_with('.'))
+            })
+        })
+}
+
+fn client(allowed: fn(&Url) -> bool) -> Result<Client> {
+    Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(concat!("TrendWave/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() < 5 && allowed(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("redirect outside allowed hosts")
+            }
+        }))
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn read(response: Response, limit: u64) -> Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    response
+        .error_for_status()
+        .map_err(|error| format!("TikTok: {:?}", error.status()))?
+        .take(limit + 1)
+        .read_to_end(&mut buffer)
+        .map_err(|_| "Lỗi đọc dữ liệu từ TikTok.")?;
+    if buffer.len() as u64 > limit {
+        return Err("Tệp vượt giới hạn bộ đệm.".into());
+    }
+    Ok(buffer)
+}
+
+#[derive(Clone, Copy)]
+pub enum MediaKind {
+    Sound,
+    Video,
+}
+
+fn metadata(html: &str) -> Option<Value> {
+    let (_, rest) = html.split_once("id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\"")?;
+    let (_, rest) = rest.split_once('>')?;
+    let (json, _) = rest.split_once("</script>")?;
+    serde_json::from_str(json).ok()
+}
+
+fn fetch_page_with_system_curl(url: &Url) -> Option<Value> {
+    #[cfg(windows)]
+    let curl = std::path::PathBuf::from(std::env::var_os("SystemRoot")?)
+        .join("System32")
+        .join("curl.exe");
+    #[cfg(not(windows))]
+    let curl = "/usr/bin/curl";
+
+    let mut command = std::process::Command::new(curl);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let output = command
+        .args([
+            "-q",
+            "--fail",
+            "--silent",
+            "--max-time",
+            "12",
+            "--max-filesize",
+            "8388608",
+            "--",
+        ])
+        .arg(url.as_str())
+        .output()
+        .ok()?;
+    if !output.status.success() || output.stdout.len() as u64 > PAGE_LIMIT {
+        return None;
+    }
+    metadata(std::str::from_utf8(&output.stdout).ok()?)
+}
+
+pub fn sound_id(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    if !page_allowed(&url) {
+        return None;
+    }
+    let slug = url.path().trim_end_matches('/').strip_prefix("/music/")?;
+    let id = slug.rsplit('-').next()?;
+    (!slug.contains('/') && (15..=24).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| id.to_owned())
+}
+
+fn post_for_sound(id: &str) -> Result<Url> {
+    let key = std::env::var("TOKCONNECT_API_KEY").map_err(|_| {
+        "TikTok không trả audio cho trang sound. Cần TOKCONNECT_API_KEY để tự tìm bài đăng."
+    })?;
+    let response = Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .and_then(|client| {
+            client
+                .get(format!("https://api.tokconnect.com/v1/sounds/{id}/videos"))
+                .query(&[("limit", "1")])
+                .header("X-API-Key", key)
+                .send()
+        })
+        .map_err(|_| "Không kết nối được nguồn tra cứu sound.")?;
+    let payload: Value = serde_json::from_slice(&read(response, PAGE_LIMIT)?)
+        .map_err(|_| "Nguồn tra cứu sound trả dữ liệu không hợp lệ.")?;
+    payload
+        .pointer("/data/videos/0/url")
+        .and_then(Value::as_str)
+        .and_then(|raw| Url::parse(raw).ok())
+        .filter(page_allowed)
+        .filter(|url| url.path().starts_with("/@") && url.path().contains("/video/"))
+        .ok_or_else(|| "Không tìm được video công khai cho sound này.".into())
+}
+
+pub fn load_audio(input: &str) -> Result<(Vec<u8>, MediaKind)> {
+    let url = Url::parse(input.trim()).map_err(|_| "Dán link TikTok đầy đủ.")?;
+    if !page_allowed(&url) {
+        return Err("Chỉ hỗ trợ link HTTPS của TikTok.".into());
+    }
+    let requested_sound = sound_id(input.trim());
+    match load_page_audio(url, requested_sound.as_deref()) {
+        Ok(result) => Ok(result),
+        Err(error) => match requested_sound {
+            Some(id) => load_page_audio(post_for_sound(&id)?, Some(&id)),
+            None => Err(error),
+        },
+    }
+}
+
+fn load_page_audio(url: Url, requested_sound: Option<&str>) -> Result<(Vec<u8>, MediaKind)> {
+    let response = client(page_allowed)?
+        .get(url)
+        .send()
+        .map_err(|_| "Không mở được bài đăng TikTok.")?;
+    let referer = response.url().clone();
+    let html =
+        String::from_utf8(read(response, PAGE_LIMIT)?).map_err(|_| "Trang TikTok không hợp lệ.")?;
+    let data = metadata(&html)
+        .or_else(|| fetch_page_with_system_curl(&referer))
+        .ok_or("TikTok không trả metadata công khai cho link này.")?;
+    let client = client(media_allowed)?;
+    let item = "/__DEFAULT_SCOPE__/webapp.video-detail/itemInfo/itemStruct";
+    let photo = "/__DEFAULT_SCOPE__/webapp.photo-detail/itemInfo/itemStruct";
+    let sound = "/__DEFAULT_SCOPE__/webapp.music-detail/musicInfo/music/playUrl";
+    for (path, kind) in [
+        (format!("{item}/music/playUrl"), MediaKind::Sound),
+        (format!("{photo}/music/playUrl"), MediaKind::Sound),
+        (sound.into(), MediaKind::Sound),
+        (format!("{item}/video/playAddr"), MediaKind::Video),
+    ] {
+        if let Some(expected) = requested_sound {
+            if matches!(kind, MediaKind::Video)
+                || data
+                    .pointer(&path.replace("/playUrl", "/id"))
+                    .and_then(Value::as_str)
+                    != Some(expected)
+            {
+                continue;
+            }
+        }
+        let Some(url) = data
+            .pointer(&path)
+            .and_then(Value::as_str)
+            .and_then(|raw| Url::parse(raw).ok())
+        else {
+            continue;
+        };
+        if !media_allowed(&url) {
+            continue;
+        }
+        let request = client.get(url).header("Referer", referer.as_str());
+        if let Ok(response) = request.send() {
+            if let Ok(bytes) = read(response, MEDIA_LIMIT) {
+                if !bytes.is_empty() {
+                    return Ok((bytes, kind));
+                }
+            }
+        }
+    }
+    Err("TikTok không cung cấp nguồn phát khả dụng cho link này.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires internet and current public availability"]
+    fn resolves_and_decodes_public_sound() {
+        let url = std::env::var("TIKTOK_TEST_URL").expect("set TIKTOK_TEST_URL");
+        let (bytes, _) = load_audio(&url).expect("public media");
+        let mut decoder =
+            rodio::Decoder::try_from(std::io::Cursor::new(bytes)).expect("MP3 or MP4");
+        assert!(decoder.next().is_some());
+    }
+
+    #[test]
+    fn reads_embedded_json() {
+        let html = "<script id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\" type=\"application/json\">{\"id\":42}</script>";
+        assert_eq!(metadata(html).unwrap()["id"], 42);
+    }
+
+    #[test]
+    fn restricts_media_and_post_hosts() {
+        assert!(media_allowed(
+            &Url::parse("https://v16.tiktokcdn.com/audio").unwrap()
+        ));
+        for raw in [
+            "https://not-tiktokcdn.com/audio",
+            "https://tiktok.com.example.org/audio",
+            "http://tiktok.com/audio",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert!(!media_allowed(&url));
+            assert!(!page_allowed(&url));
+        }
+    }
+}

@@ -1,0 +1,4 @@
+/target/
+/dist/
+/chart.json
+.DS_Store

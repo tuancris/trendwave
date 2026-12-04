@@ -1,0 +1,18 @@
+name: Bug report
+description: Report a playback, chart or desktop issue
+title: "[Bug] "
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system and Trend Wave version
+      placeholder: Windows 11 x64, Trend Wave 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps and observed result
+      description: Include the public TikTok link if relevant. Omit API keys, cookies and private links.
+    validations:
+      required: true
