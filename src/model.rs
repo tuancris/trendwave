@@ -336,15 +336,21 @@ impl Model {
         }
     }
 
-    pub fn toggle_library(&self) {
+    pub fn show_trending(&self) {
         self.remember_position(true);
-        let mut state = self.library.borrow_mut();
-        state.view = if state.view == View::Trending {
-            View::Favorites
-        } else {
-            View::Trending
-        };
-        state.refresh();
+        self.library.borrow_mut().view = View::Trending;
+    }
+
+    pub fn show_favorites(&self) {
+        self.playlist("");
+    }
+
+    pub fn view_title(&self) -> &str {
+        match &self.library.borrow().view {
+            View::Trending => tr!("Trending sounds", "Sound thịnh hành"),
+            View::Favorites => tr!("Favorites", "Yêu thích"),
+            View::Playlist(_) => tr!("Your playlist", "Playlist của bạn"),
+        }
     }
 
     pub fn playlist(&self, name: &str) {

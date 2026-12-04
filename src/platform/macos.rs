@@ -57,6 +57,8 @@ struct State {
     input: Retained<AnyObject>,
     status: Retained<AnyObject>,
     chart: Retained<AnyObject>,
+    rows: RefCell<Vec<String>>,
+    section: Retained<AnyObject>,
     heading: Retained<AnyObject>,
     chart_play: Retained<AnyObject>,
     refresh: Retained<AnyObject>,
@@ -94,7 +96,12 @@ define_class!(
         #[unsafe(method(togglePlayback:))]
         fn toggle(&self, _: &AnyObject) {
             if let Some(state) = &*self.ivars().borrow() {
-                state.model.audio.toggle();
+                if state.model.now_playing().is_some() {
+                    state.model.audio.toggle();
+                } else {
+                    let index: isize = unsafe { msg_send![&*state.chart, selectedRow] };
+                    if let Ok(index) = usize::try_from(index) { state.model.play_rank(index); }
+                }
             }
         }
 
@@ -158,9 +165,29 @@ define_class!(
         #[unsafe(method(toggleLibrary:))]
         fn library(&self, _: &AnyObject) {
             if let Some(state) = &*self.ivars().borrow() {
-                state.model.toggle_library();
-                unsafe { refresh_chart(&state.chart, &state.heading, &state.chart_play, &state.model); }
+                state.model.show_favorites();
+                unsafe { refresh_chart(state); }
             }
+        }
+
+        #[unsafe(method(showTrending:))]
+        fn trending(&self, _: &AnyObject) {
+            if let Some(state) = &*self.ivars().borrow() {
+                state.model.show_trending();
+                unsafe { refresh_chart(state); }
+            }
+        }
+
+        #[unsafe(method(numberOfRowsInTableView:))]
+        fn row_count(&self, _: &AnyObject) -> isize {
+            self.ivars().borrow().as_ref().map_or(0, |state| state.rows.borrow().len() as isize)
+        }
+
+        #[unsafe(method_id(tableView:objectValueForTableColumn:row:))]
+        fn row_value(&self, _: &AnyObject, _: &AnyObject, row: isize) -> Retained<AnyObject> {
+            let state = self.ivars().borrow();
+            let value = state.as_ref().and_then(|state| state.rows.borrow().get(row as usize).cloned());
+            unsafe { text(value.as_deref().unwrap_or("")) }
         }
 
         #[unsafe(method(openPlaylist:))]
@@ -171,7 +198,7 @@ define_class!(
                     if name.trim().is_empty() {
                         if let Some(name) = choose_playlist() { state.model.playlist(&name); }
                     } else { state.model.playlist(&name); }
-                    refresh_chart(&state.chart, &state.heading, &state.chart_play, &state.model);
+                    refresh_chart(state);
                 }
             }
         }
@@ -203,7 +230,7 @@ define_class!(
                 unsafe {
                     let result = state.model.save(&field_string(&state.playlist), &field_string(&state.input), mode, quality);
                     set_text(&state.status, result);
-                    refresh_chart(&state.chart, &state.heading, &state.chart_play, &state.model);
+                    refresh_chart(state);
                 }
             }
         }
@@ -252,17 +279,17 @@ define_class!(
                 if let Some((message, rows)) = state.model.poll_library() {
                     unsafe {
                         set_text(&state.status, &message);
-                        if rows { refresh_chart(&state.chart, &state.heading, &state.chart_play, &state.model); }
+                        if rows { refresh_chart(state); }
                     }
                 }
                 if state.model.poll_chart() {
                     unsafe {
-                        refresh_chart(&state.chart, &state.heading, &state.chart_play, &state.model);
+                        refresh_chart(state);
                         let _: () = msg_send![&*state.refresh, setEnabled: true];
                     }
                 }
                 while let Some(event) = state.model.next_status(|index| unsafe {
-                    let _: () = msg_send![&*state.chart, selectItemAtIndex: index as isize];
+                    select_row(&state.chart, index);
                 }) {
                     unsafe { set_text(&state.status, &event); }
                 }
@@ -288,9 +315,9 @@ impl Controller {
     fn step(&self, offset: isize) {
         if let Some(state) = &*self.ivars().borrow() {
             unsafe {
-                let index: isize = msg_send![&*state.chart, indexOfSelectedItem];
+                let index: isize = msg_send![&*state.chart, selectedRow];
                 if let Some(next) = state.model.step(usize::try_from(index).ok(), offset) {
-                    let _: () = msg_send![&*state.chart, selectItemAtIndex: next as isize];
+                    select_row(&state.chart, next);
                 }
             }
         }
@@ -390,6 +417,7 @@ unsafe fn status_menu(controller: &Controller) -> Retained<AnyObject> {
         ),
         (tr!("Previous", "Bài trước"), sel!(previousTrack:)),
         (tr!("Next", "Bài sau"), sel!(nextTrack:)),
+        (tr!("Retry audio", "Thử lại"), sel!(retryTrack:)),
         (tr!("Quit", "Thoát"), sel!(quitPlayer:)),
     ] {
         let row: Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
@@ -428,26 +456,74 @@ unsafe fn button(
     button
 }
 
-unsafe fn refresh_chart(chart: &AnyObject, heading: &AnyObject, play: &AnyObject, model: &Model) {
-    set_text(heading, &model.heading());
-    let _: () = msg_send![chart, removeAllItems];
-    let rows = model.rows();
-    for row in &rows {
-        let title = text(row);
-        let _: () = msg_send![chart, addItemWithTitle: &*title];
+unsafe fn select_row(table: &AnyObject, index: usize) {
+    let indexes: Retained<AnyObject> = msg_send![class!(NSIndexSet), indexSetWithIndex: index];
+    let _: () = msg_send![table, selectRowIndexes: &*indexes, byExtendingSelection: false];
+    let _: () = msg_send![table, scrollRowToVisible: index as isize];
+}
+
+unsafe fn refresh_chart(state: &State) {
+    set_text(&state.section, state.model.view_title());
+    set_text(&state.heading, &state.model.heading());
+    let rows = state.model.rows();
+    let has_rows = !rows.is_empty();
+    *state.rows.borrow_mut() = rows;
+    let _: () = msg_send![&*state.chart, reloadData];
+    if has_rows {
+        select_row(&state.chart, state.model.current_index().unwrap_or(0));
     }
-    if let Some(index) = model.current_index() {
-        let _: () = msg_send![chart, selectItemAtIndex: index as isize];
-    }
-    let _: () = msg_send![play, setEnabled: !rows.is_empty()];
+    let _: () = msg_send![&*state.chart_play, setEnabled: has_rows];
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Size {
+    width: f64,
+    height: f64,
+}
+
+unsafe impl objc2::Encode for Size {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
+        "CGSize",
+        &[objc2::Encoding::Double, objc2::Encoding::Double],
+    );
+}
+
+unsafe fn collection_card(
+    parent: &AnyObject,
+    atlas: &AnyObject,
+    target: &Controller,
+    index: usize,
+    title: &str,
+    action: objc2::runtime::Sel,
+    x: f64,
+) {
+    let width = 264.0;
+    let height = 105.0;
+    let image: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
+    let image: Retained<AnyObject> = msg_send![image, initWithSize: Size { width, height }];
+    let size: Size = msg_send![atlas, size];
+    let source = size.width / 3.0;
+    let crop = source * height / width;
+    let _: () = msg_send![&*image, lockFocus];
+    let _: () = msg_send![atlas, drawInRect: rect(0.0, 0.0, width, height),
+        fromRect: rect(index as f64 * source, (size.height - crop) / 2.0, source, crop),
+        operation: 2usize, fraction: 1.0f64];
+    let _: () = msg_send![&*image, unlockFocus];
+    let card = button(parent, target, title, action, rect(x, 407.0, width, 142.0));
+    let _: () = msg_send![&*card, setImage: &*image];
+    let _: () = msg_send![&*card, setImagePosition: 5usize];
+    let _: () = msg_send![&*card, setBordered: false];
+    let font: Retained<AnyObject> = msg_send![class!(NSFont), boldSystemFontOfSize: 17.0f64];
+    let _: () = msg_send![&*card, setFont: &*font];
 }
 
 unsafe fn panel(parent: &AnyObject, frame: Rect) {
     let panel: Retained<AnyObject> = msg_send![class!(NSBox), new];
     let color: Retained<AnyObject> = msg_send![class!(NSColor),
-        colorWithSRGBRed: 0.15f64, green: 0.11f64, blue: 0.14f64, alpha: 1.0f64];
+        colorWithSRGBRed: 0.10f64, green: 0.11f64, blue: 0.10f64, alpha: 1.0f64];
     let line: Retained<AnyObject> = msg_send![class!(NSColor),
-        colorWithSRGBRed: 0.28f64, green: 0.21f64, blue: 0.25f64, alpha: 1.0f64];
+        colorWithSRGBRed: 0.17f64, green: 0.19f64, blue: 0.17f64, alpha: 1.0f64];
     let _: () = msg_send![&*panel, setBoxType: 4usize];
     let _: () = msg_send![&*panel, setFillColor: &*color];
     let _: () = msg_send![&*panel, setBorderColor: &*line];
@@ -462,7 +538,7 @@ pub fn run() {
         let _: bool = msg_send![&*app, setActivationPolicy: 0isize];
         let window: Allocated<AnyObject> = msg_send![class!(NSWindow), alloc];
         let window: Retained<AnyObject> = msg_send![
-            window, initWithContentRect: rect(0.0, 0.0, 720.0, 440.0),
+            window, initWithContentRect: rect(0.0, 0.0, 860.0, 640.0),
             styleMask: 7usize, backing: 2usize, defer: false
         ];
         let _: () = msg_send![&*window, setReleasedWhenClosed: false];
@@ -473,7 +549,7 @@ pub fn run() {
             msg_send![class!(NSAppearance), appearanceNamed: &*dark];
         let _: () = msg_send![&*window, setAppearance: &*appearance];
         let background: Retained<AnyObject> = msg_send![class!(NSColor),
-            colorWithSRGBRed: 0.067f64, green: 0.054f64, blue: 0.067f64, alpha: 1.0f64];
+            colorWithSRGBRed: 0.066f64, green: 0.075f64, blue: 0.066f64, alpha: 1.0f64];
         let _: () = msg_send![&*window, setBackgroundColor: &*background];
         let parent: Retained<AnyObject> = msg_send![&*window, contentView];
         let controller = Controller::alloc().set_ivars(RefCell::new(None));
@@ -481,152 +557,177 @@ pub fn run() {
         let _: () = msg_send![&*window, setDelegate: &*controller];
         let _: () = msg_send![&*app, setDelegate: &*controller];
 
-        panel(&parent, rect(12.0, 329.0, 696.0, 101.0));
-        panel(&parent, rect(12.0, 15.0, 696.0, 188.0));
+        panel(&parent, rect(17.0, 12.0, 826.0, 113.0));
         let model = Model::new();
+        let title = text("Trend Wave");
+        let hero: Retained<AnyObject> = msg_send![class!(NSTextField), labelWithString: &*title];
+        let font: Retained<AnyObject> = msg_send![class!(NSFont), boldSystemFontOfSize: 23.0f64];
+        let _: () = msg_send![&*hero, setFont: &*font];
+        place(&parent, &hero, rect(20.0, 582.0, 270.0, 33.0));
         button(
             &parent,
             &controller,
             tr!("Language", "Ngôn ngữ"),
             sel!(chooseLanguage:),
-            rect(602.0, 383.0, 98.0, 32.0),
-        );
-        let hero_text = text("Trend Wave");
-        let hero: Retained<AnyObject> =
-            msg_send![class!(NSTextField), labelWithString: &*hero_text];
-        let font: Retained<AnyObject> = msg_send![class!(NSFont), boldSystemFontOfSize: 30.0f64];
-        let _: () = msg_send![&*hero, setFont: &*font];
-        place(&parent, &hero, rect(20.0, 375.0, 680.0, 45.0));
-        let empty = text("");
-        let input: Retained<AnyObject> =
-            msg_send![class!(NSTextField), textFieldWithString: &*empty];
-        let placeholder = text(tr!(
-            "Paste a TikTok video, photo or sound link",
-            "Dán link video, bài ảnh hoặc sound TikTok"
-        ));
-        let _: () = msg_send![&*input, setPlaceholderString: &*placeholder];
-        place(&parent, &input, rect(20.0, 32.0, 350.0, 26.0));
-        button(
-            &parent,
-            &controller,
-            tr!("Play link", "Phát link"),
-            sel!(playLink:),
-            rect(378.0, 28.0, 98.0, 32.0),
-        );
-        button(
-            &parent,
-            &controller,
-            tr!("Play / Pause", "Phát / Tạm dừng"),
-            sel!(togglePlayback:),
-            rect(598.0, 28.0, 102.0, 32.0),
-        );
-        let status: Retained<AnyObject> = msg_send![class!(NSTextField), labelWithString: &*empty];
-        place(&parent, &status, rect(20.0, 82.0, 680.0, 25.0));
-
-        let heading = text(&model.heading());
-        let label: Retained<AnyObject> = msg_send![class!(NSTextField), labelWithString: &*heading];
-        place(&parent, &label, rect(20.0, 338.0, 570.0, 25.0));
-        let chart: Allocated<AnyObject> = msg_send![class!(NSPopUpButton), alloc];
-        let chart: Retained<AnyObject> = msg_send![
-            chart, initWithFrame: rect(20.0, 232.0, 520.0, 34.0), pullsDown: false
-        ];
-        place(&parent, &chart, rect(20.0, 232.0, 520.0, 34.0));
-        let play = button(
-            &parent,
-            &controller,
-            tr!("Play selected", "Phát bài đã chọn"),
-            sel!(playChart:),
-            rect(552.0, 232.0, 148.0, 34.0),
+            rect(740.0, 582.0, 100.0, 33.0),
         );
         let refresh = button(
             &parent,
             &controller,
             tr!("Refresh", "Làm mới"),
             sel!(refreshChart:),
-            rect(602.0, 333.0, 98.0, 32.0),
+            rect(636.0, 582.0, 96.0, 33.0),
         );
+
+        let bytes = include_bytes!("../../assets/collection-art.jpg");
+        let data: Retained<AnyObject> = msg_send![class!(NSData), dataWithBytes: bytes.as_ptr().cast::<std::ffi::c_void>(), length: bytes.len()];
+        let atlas: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
+        let atlas: Retained<AnyObject> = msg_send![atlas, initWithData: &*data];
+        for (index, (name, action)) in [
+            (
+                tr!("Trending sounds", "Sound thịnh hành"),
+                sel!(showTrending:),
+            ),
+            (tr!("Favorites", "Yêu thích"), sel!(toggleLibrary:)),
+            (tr!("Playlists", "Playlist"), sel!(openPlaylist:)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            collection_card(
+                &parent,
+                &atlas,
+                &controller,
+                index,
+                name,
+                action,
+                20.0 + 278.0 * index as f64,
+            );
+        }
+
+        let empty = text("");
+        let title = text(model.view_title());
+        let section: Retained<AnyObject> = msg_send![class!(NSTextField), labelWithString: &*title];
+        let font: Retained<AnyObject> = msg_send![class!(NSFont), boldSystemFontOfSize: 28.0f64];
+        let _: () = msg_send![&*section, setFont: &*font];
+        place(&parent, &section, rect(20.0, 366.0, 565.0, 40.0));
+        let caption = text(&model.heading());
+        let heading: Retained<AnyObject> =
+            msg_send![class!(NSTextField), labelWithString: &*caption];
+        place(&parent, &heading, rect(22.0, 345.0, 575.0, 22.0));
+        let playlist: Retained<AnyObject> =
+            msg_send![class!(NSTextField), textFieldWithString: &*empty];
+        let placeholder = text(tr!("Playlist name", "Tên playlist"));
+        let _: () = msg_send![&*playlist, setPlaceholderString: &*placeholder];
+        place(&parent, &playlist, rect(680.0, 372.0, 158.0, 25.0));
+        let play = button(
+            &parent,
+            &controller,
+            tr!("Play selected", "Phát bài đã chọn"),
+            sel!(playChart:),
+            rect(680.0, 338.0, 158.0, 29.0),
+        );
+
+        let table: Retained<AnyObject> = msg_send![class!(NSTableView), new];
+        let column: Allocated<AnyObject> = msg_send![class!(NSTableColumn), alloc];
+        let identifier = text("track");
+        let column: Retained<AnyObject> = msg_send![column, initWithIdentifier: &*identifier];
+        let _: () = msg_send![&*column, setWidth: 798.0f64];
+        let _: () = msg_send![&*table, addTableColumn: &*column];
+        let _: () = msg_send![&*table, setHeaderView: std::ptr::null::<AnyObject>()];
+        let _: () = msg_send![&*table, setRowHeight: 31.0f64];
+        let _: () = msg_send![&*table, setDataSource: &*controller];
+        let _: () = msg_send![&*table, setTarget: &*controller];
+        let _: () = msg_send![&*table, setDoubleAction: sel!(playChart:)];
+        let scroller: Retained<AnyObject> = msg_send![class!(NSScrollView), new];
+        let _: () = msg_send![&*scroller, setDocumentView: &*table];
+        let _: () = msg_send![&*scroller, setHasVerticalScroller: true];
+        place(&parent, &scroller, rect(20.0, 141.0, 818.0, 193.0));
+
+        let initial = text(tr!("Ready to listen", "Sẵn sàng phát"));
+        let status: Retained<AnyObject> =
+            msg_send![class!(NSTextField), labelWithString: &*initial];
+        place(&parent, &status, rect(30.0, 88.0, 210.0, 22.0));
         button(
             &parent,
             &controller,
             tr!("Previous", "Bài trước"),
             sel!(previousTrack:),
-            rect(20.0, 137.0, 92.0, 32.0),
+            rect(254.0, 81.0, 88.0, 33.0),
+        );
+        button(
+            &parent,
+            &controller,
+            tr!("Play / Pause", "Phát / Tạm dừng"),
+            sel!(togglePlayback:),
+            rect(348.0, 81.0, 124.0, 33.0),
         );
         button(
             &parent,
             &controller,
             tr!("Next", "Bài sau"),
             sel!(nextTrack:),
-            rect(120.0, 137.0, 92.0, 32.0),
-        );
-        button(
-            &parent,
-            &controller,
-            tr!("Retry", "Thử lại"),
-            sel!(retryTrack:),
-            rect(220.0, 137.0, 92.0, 32.0),
-        );
-        button(
-            &parent,
-            &controller,
-            tr!("Play edit", "Phát bản edit"),
-            sel!(playMix:),
-            rect(484.0, 28.0, 106.0, 32.0),
+            rect(478.0, 81.0, 88.0, 33.0),
         );
         button(
             &parent,
             &controller,
             tr!("Save audio…", "Lưu audio…"),
             sel!(saveAudio:),
-            rect(326.0, 137.0, 115.0, 32.0),
+            rect(604.0, 81.0, 113.0, 33.0),
         );
         button(
             &parent,
             &controller,
-            tr!("To menu bar", "Thu vào thanh menu"),
-            sel!(hideWindow:),
-            rect(535.0, 137.0, 165.0, 32.0),
-        );
-        button(
-            &parent,
-            &controller,
-            tr!("Trending / Favorites", "Trending / Yêu thích"),
-            sel!(toggleLibrary:),
-            rect(20.0, 280.0, 158.0, 32.0),
-        );
-        let playlist: Retained<AnyObject> =
-            msg_send![class!(NSTextField), textFieldWithString: &*empty];
-        let placeholder = text(tr!("Playlist name (optional)", "Tên playlist (tùy chọn)"));
-        let _: () = msg_send![&*playlist, setPlaceholderString: &*placeholder];
-        place(&parent, &playlist, rect(184.0, 284.0, 288.0, 24.0));
-        button(
-            &parent,
-            &controller,
-            tr!("Open playlist", "Mở playlist"),
-            sel!(openPlaylist:),
-            rect(478.0, 280.0, 106.0, 32.0),
-        );
-        button(
-            &parent,
-            &controller,
-            tr!("Open files", "Mở thư mục"),
+            tr!("Files", "Tệp đã lưu"),
             sel!(openFiles:),
-            rect(590.0, 280.0, 110.0, 32.0),
+            rect(731.0, 81.0, 100.0, 33.0),
         );
-        refresh_chart(&chart, &label, &play, &model);
+
+        let input: Retained<AnyObject> =
+            msg_send![class!(NSTextField), textFieldWithString: &*empty];
+        let placeholder = text(tr!("Paste a TikTok link", "Dán link TikTok"));
+        let _: () = msg_send![&*input, setPlaceholderString: &*placeholder];
+        place(&parent, &input, rect(30.0, 32.0, 445.0, 28.0));
+        button(
+            &parent,
+            &controller,
+            tr!("Play link", "Phát link"),
+            sel!(playLink:),
+            rect(484.0, 28.0, 95.0, 34.0),
+        );
+        button(
+            &parent,
+            &controller,
+            tr!("Play edit", "Phát bản edit"),
+            sel!(playMix:),
+            rect(587.0, 28.0, 103.0, 34.0),
+        );
+        button(
+            &parent,
+            &controller,
+            tr!("To menu bar", "Thu vào menu"),
+            sel!(hideWindow:),
+            rect(697.0, 28.0, 134.0, 34.0),
+        );
         let _status_item = status_menu(&controller);
         *controller.ivars().borrow_mut() = Some(State {
             model,
             input,
             status,
-            chart,
-            heading: label,
+            chart: table,
+            rows: RefCell::new(Vec::new()),
+            section,
+            heading,
             chart_play: play,
             refresh,
             playlist,
             window: window.clone(),
             media: RefCell::new(Controls::new(None)),
         });
+        if let Some(state) = &*controller.ivars().borrow() {
+            refresh_chart(state);
+        }
         let timer: Retained<AnyObject> = msg_send![
             class!(NSTimer), scheduledTimerWithTimeInterval: 0.16f64,
             target: &*controller, selector: sel!(tick:),

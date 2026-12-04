@@ -1,5 +1,8 @@
 use crate::language::tr;
 
+#[path = "windows_art.rs"]
+mod art;
+
 use std::{cell::RefCell, ffi::c_void, mem, ptr};
 
 use windows_sys::Win32::{
@@ -46,26 +49,51 @@ const PLAYLIST: usize = 12;
 const FOLDER: usize = 13;
 const MIX: usize = 14;
 const TRAY: usize = 15;
+const TRENDING: usize = 16;
+const MORE: usize = 17;
 const TRAY_MESSAGE: u32 = WM_APP + 1;
-const TOOLBAR: u32 = 0x00241B23;
-const ACCENT: u32 = 0x005B78FF;
-const SURFACE: u32 = 0x00231B1B;
-const BACKGROUND: u32 = 0x00110E11;
-const FOREGROUND: u32 = 0x00F9F3F6;
+const TOOLBAR: u32 = 0x001B1C1B;
+const ACCENT: u32 = 0x008FE7C2;
+const SURFACE: u32 = 0x00242523;
+const BACKGROUND: u32 = 0x00121312;
+const FOREGROUND: u32 = 0x00F1F3F2;
+const MUTED: u32 = 0x00A5AEA8;
+const INK: u32 = 0x00141C16;
 
 thread_local! {
     static BACKGROUND_BRUSH: HBRUSH = unsafe { CreateSolidBrush(BACKGROUND) };
     static SURFACE_BRUSH: HBRUSH = unsafe { CreateSolidBrush(SURFACE) };
     static TOOLBAR_BRUSH: HBRUSH = unsafe { CreateSolidBrush(TOOLBAR) };
-    static HERO_FONT: HFONT = unsafe {
-        CreateFontW(-34, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr())
-    };
+    static HERO_FONT: HFONT = unsafe { font(23, 700) };
+    static SECTION_FONT: HFONT = unsafe { font(28, 700) };
+    static LABEL_FONT: HFONT = unsafe { font(15, 500) };
+    static CARD_FONT: HFONT = unsafe { font(22, 700) };
+}
+
+unsafe fn font(size: i32, weight: i32) -> HFONT {
+    CreateFontW(
+        -size,
+        0,
+        0,
+        0,
+        weight,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        wide("Segoe UI").as_ptr(),
+    )
 }
 
 struct Window {
     model: Model,
     hero: HWND,
     heading: HWND,
+    section: HWND,
     input: HWND,
     input_label: HWND,
     status: HWND,
@@ -76,16 +104,15 @@ struct Window {
     refresh: HWND,
     previous: HWND,
     next: HWND,
-    retry: HWND,
     language: HWND,
     favorites: HWND,
+    trending: HWND,
+    more: HWND,
     save: HWND,
     playlist_input: HWND,
     playlist_label: HWND,
     playlist: HWND,
-    folder: HWND,
     mix: HWND,
-    tray: HWND,
     media: RefCell<Controls>,
 }
 
@@ -120,8 +147,8 @@ pub fn run() {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            940,
-            700,
+            1008,
+            752,
             ptr::null_mut(),
             ptr::null_mut(),
             instance,
@@ -164,7 +191,7 @@ unsafe fn control(window: HWND, name: &str, text: &str, id: usize, style: u32) -
     SendMessageW(
         handle,
         WM_SETFONT,
-        GetStockObject(DEFAULT_GUI_FONT) as usize,
+        LABEL_FONT.with(|font| *font as usize),
         1,
     );
     handle
@@ -181,10 +208,7 @@ unsafe fn create(hwnd: HWND) -> Window {
         "LISTBOX",
         "",
         CHART,
-        WS_BORDER
-            | WS_VSCROLL
-            | WS_TABSTOP
-            | (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32,
+        WS_VSCROLL | WS_TABSTOP | (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32,
     );
     let input = control(
         hwnd,
@@ -211,7 +235,14 @@ unsafe fn create(hwnd: HWND) -> Window {
     let window = Window {
         hero,
         heading: control(hwnd, "STATIC", &model.heading(), 0, 0),
-        status: control(hwnd, "STATIC", "", 0, 0),
+        section: control(hwnd, "STATIC", model.view_title(), 0, 0),
+        status: control(
+            hwnd,
+            "STATIC",
+            tr!("Ready to listen", "Sẵn sàng phát"),
+            0,
+            0,
+        ),
         play: control(
             hwnd,
             "BUTTON",
@@ -222,7 +253,7 @@ unsafe fn create(hwnd: HWND) -> Window {
         toggle: control(
             hwnd,
             "BUTTON",
-            tr!("Play / Pause", "Phát / Tạm dừng"),
+            tr!("Play", "Phát"),
             TOGGLE,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         ),
@@ -239,13 +270,10 @@ unsafe fn create(hwnd: HWND) -> Window {
         refresh: button(hwnd, tr!("Refresh", "Làm mới"), REFRESH),
         previous: button(hwnd, tr!("Previous", "Bài trước"), PREVIOUS),
         next: button(hwnd, tr!("Next", "Bài sau"), NEXT),
-        retry: button(hwnd, tr!("Retry", "Thử lại"), RETRY),
         language: button(hwnd, tr!("Language", "Ngôn ngữ"), LANGUAGE),
-        favorites: button(
-            hwnd,
-            tr!("Trending / Favorites", "Trending / Yêu thích"),
-            FAVORITES,
-        ),
+        favorites: button(hwnd, tr!("Favorites", "Yêu thích"), FAVORITES),
+        trending: button(hwnd, tr!("Trending sounds", "Sound thịnh hành"), TRENDING),
+        more: button(hwnd, tr!("More", "Thêm"), MORE),
         save: button(hwnd, tr!("Save audio…", "Lưu audio…"), SAVE),
         playlist_input: control(
             hwnd,
@@ -256,20 +284,20 @@ unsafe fn create(hwnd: HWND) -> Window {
         ),
         playlist_label: control(hwnd, "STATIC", tr!("Playlist name", "Tên playlist"), 0, 0),
         playlist: button(hwnd, tr!("Open playlist", "Mở playlist"), PLAYLIST),
-        folder: button(hwnd, tr!("Open files", "Mở thư mục"), FOLDER),
         mix: button(hwnd, tr!("Play edit", "Phát bản edit"), MIX),
-        tray: button(hwnd, tr!("To tray", "Thu vào khay"), TRAY),
         media: RefCell::new(Controls::new(Some(hwnd))),
         model,
     };
     let name = wide(tr!("Playlist name (optional)", "Tên playlist (tùy chọn)"));
     SendMessageW(window.playlist_input, 0x1501, 1, name.as_ptr() as LPARAM);
     SendMessageW(window.playlist_input, EM_LIMITTEXT, 80, 0);
+    SECTION_FONT.with(|font| SendMessageW(window.section, WM_SETFONT, *font as usize, 1));
     refresh_chart(&window);
     window
 }
 
 unsafe fn refresh_chart(window: &Window) {
+    SetWindowTextW(window.section, wide(window.model.view_title()).as_ptr());
     SetWindowTextW(window.heading, wide(&window.model.heading()).as_ptr());
     let rows = window.model.rows();
     SendMessageW(window.chart, LB_RESETCONTENT, 0, 0);
@@ -289,30 +317,62 @@ unsafe fn refresh_chart(window: &Window) {
 
 unsafe fn resize(window: &Window, width: i32, height: i32) {
     let width = width.max(735);
-    let band = (height - 172).max(220);
-    MoveWindow(window.hero, 42, 22, width - 170, 45, 1);
-    MoveWindow(window.heading, 44, 73, width - 180, 25, 1);
-    MoveWindow(window.refresh, width - 134, 67, 96, 30, 1);
-    MoveWindow(window.language, width - 134, 27, 96, 30, 1);
-    MoveWindow(window.favorites, 24, 115, 150, 28, 1);
-    MoveWindow(window.playlist_label, 185, 122, 90, 18, 1);
-    MoveWindow(window.playlist_input, 279, 116, width - 514, 26, 1);
-    MoveWindow(window.playlist, width - 225, 115, 95, 28, 1);
-    MoveWindow(window.folder, width - 120, 115, 96, 28, 1);
-    MoveWindow(window.chart, 24, 153, width - 48, (band - 169).max(38), 1);
-    MoveWindow(window.chart_play, 39, band + 4, 140, 30, 1);
-    MoveWindow(window.toggle, 189, band + 4, 127, 30, 1);
-    MoveWindow(window.previous, 326, band + 4, 76, 30, 1);
-    MoveWindow(window.next, 412, band + 4, 76, 30, 1);
-    MoveWindow(window.retry, 498, band + 4, 70, 30, 1);
-    MoveWindow(window.save, 578, band + 4, 106, 30, 1);
-    MoveWindow(window.tray, width - 140, band + 124, 101, 30, 1);
-    MoveWindow(window.status, 41, band + 42, width - 82, 24, 1);
-    MoveWindow(window.input_label, 41, band + 70, width - 82, 17, 1);
-    MoveWindow(window.input, 39, band + 91, width - 294, 25, 1);
-    MoveWindow(window.play, width - 246, band + 88, 101, 30, 1);
-    MoveWindow(window.mix, width - 140, band + 88, 101, 30, 1);
+    let band = (height - 128).max(418);
+    let margin = 26;
+    let card_width = (width - 2 * margin - 28) / 3;
+    MoveWindow(window.hero, margin, 16, 240, 36, 1);
+    MoveWindow(window.language, width - 120, 18, 94, 32, 1);
+    MoveWindow(window.refresh, width - 224, 18, 94, 32, 1);
+    MoveWindow(window.trending, margin, 67, card_width, 142, 1);
+    MoveWindow(
+        window.favorites,
+        margin + card_width + 14,
+        67,
+        card_width,
+        142,
+        1,
+    );
+    MoveWindow(
+        window.playlist,
+        margin + (card_width + 14) * 2,
+        67,
+        card_width,
+        142,
+        1,
+    );
+    MoveWindow(window.section, margin, 231, width - 355, 40, 1);
+    MoveWindow(window.heading, margin, 270, width - 300, 24, 1);
+    MoveWindow(window.playlist_label, width - 281, 241, 103, 23, 1);
+    MoveWindow(window.playlist_input, width - 174, 232, 148, 34, 1);
+    MoveWindow(
+        window.chart,
+        margin,
+        306,
+        width - 2 * margin,
+        (band - 319).max(75),
+        1,
+    );
+    let middle = width / 2;
+    MoveWindow(
+        window.status,
+        margin + 13,
+        band + 19,
+        (middle - 204).max(140),
+        32,
+        1,
+    );
+    MoveWindow(window.previous, middle - 145, band + 12, 71, 36, 1);
+    MoveWindow(window.toggle, middle - 64, band + 12, 128, 36, 1);
+    MoveWindow(window.next, middle + 74, band + 12, 71, 36, 1);
+    MoveWindow(window.save, width - 226, band + 12, 118, 36, 1);
+    MoveWindow(window.more, width - 99, band + 12, 60, 36, 1);
+    MoveWindow(window.input_label, margin + 13, band + 62, 164, 24, 1);
+    MoveWindow(window.input, margin + 178, band + 58, width - 452, 34, 1);
+    MoveWindow(window.play, width - 238, band + 57, 95, 36, 1);
+    MoveWindow(window.mix, width - 133, band + 57, 94, 36, 1);
+    MoveWindow(window.chart_play, width - 168, 270, 142, 29, 1);
 }
+
 unsafe fn round_panel(dc: HDC, left: i32, top: i32, right: i32, bottom: i32, color: u32) {
     let brush = CreateSolidBrush(color);
     let before_brush = SelectObject(dc, brush);
@@ -321,6 +381,36 @@ unsafe fn round_panel(dc: HDC, left: i32, top: i32, right: i32, bottom: i32, col
     SelectObject(dc, before_pen);
     SelectObject(dc, before_brush);
     DeleteObject(brush);
+}
+
+fn label_rect(
+    mut frame: windows_sys::Win32::Foundation::RECT,
+    left: i32,
+    right: i32,
+) -> windows_sys::Win32::Foundation::RECT {
+    frame.left += left;
+    frame.right -= right;
+    frame
+}
+
+unsafe fn draw_label(
+    dc: HDC,
+    text: &str,
+    mut frame: windows_sys::Win32::Foundation::RECT,
+    color: u32,
+    centered: bool,
+) {
+    let text = wide(text);
+    SetBkMode(dc, TRANSPARENT as i32);
+    SetTextColor(dc, color);
+    let flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
+    DrawTextW(
+        dc,
+        text.as_ptr(),
+        text.len() as i32 - 1,
+        &mut frame,
+        if centered { flags | DT_CENTER } else { flags },
+    );
 }
 
 unsafe fn choose_language(window: HWND, button: HWND) -> Option<&'static str> {
@@ -447,59 +537,55 @@ unsafe extern "system" fn handle_message(
             let mut frame = mem::zeroed();
             GetClientRect(hwnd, &mut frame);
             BACKGROUND_BRUSH.with(|brush| FillRect(dc, &frame, *brush));
-            let band = (frame.bottom - 172).max(220);
-            round_panel(dc, 24, 12, frame.right - 24, 105, TOOLBAR);
-            round_panel(
-                dc,
-                24,
-                band - 7,
-                frame.right - 24,
-                frame.bottom - 12,
-                TOOLBAR,
-            );
+            let band = (frame.bottom - 128).max(418);
+            round_panel(dc, 26, band, frame.right - 26, frame.bottom - 14, TOOLBAR);
             1
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let dc = w as HDC;
-            let surface = message != WM_CTLCOLORSTATIC;
-            SetTextColor(dc, FOREGROUND);
-            if !surface {
-                SetBkMode(dc, TRANSPARENT as i32);
-            }
-            SetBkColor(dc, if surface { SURFACE } else { TOOLBAR });
-            if surface {
-                SURFACE_BRUSH.with(|brush| *brush as LRESULT)
-            } else {
-                let playlist_label = STATE.with(|state| {
-                    state
-                        .try_borrow()
-                        .ok()
-                        .and_then(|state| state.as_ref().map(|window| window.playlist_label))
+            let state = STATE.with(|state| {
+                state.try_borrow().ok().and_then(|state| {
+                    state.as_ref().map(|window| {
+                        (
+                            window.status,
+                            window.input_label,
+                            window.heading,
+                            window.playlist_label,
+                        )
+                    })
+                })
+            });
+            let (player, secondary) =
+                state.map_or((false, false), |(status, input, heading, playlist)| {
+                    let handle = l as HWND;
+                    (
+                        handle == status || handle == input,
+                        handle == heading || handle == playlist || handle == input,
+                    )
                 });
-                if playlist_label == Some(l as HWND) {
-                    SetBkColor(dc, BACKGROUND);
-                    BACKGROUND_BRUSH.with(|brush| *brush as LRESULT)
-                } else {
-                    TOOLBAR_BRUSH.with(|brush| *brush as LRESULT)
-                }
+            SetTextColor(dc, if secondary { MUTED } else { FOREGROUND });
+            if message != WM_CTLCOLORSTATIC {
+                SetBkColor(dc, SURFACE);
+                SURFACE_BRUSH.with(|brush| *brush as LRESULT)
+            } else if player {
+                SetBkColor(dc, TOOLBAR);
+                TOOLBAR_BRUSH.with(|brush| *brush as LRESULT)
+            } else {
+                SetBkColor(dc, BACKGROUND);
+                BACKGROUND_BRUSH.with(|brush| *brush as LRESULT)
             }
         }
         WM_MEASUREITEM if w == CHART => {
             let item = &mut *(l as *mut MEASUREITEMSTRUCT);
-            item.itemHeight = 35;
+            item.itemHeight = 39;
             1
         }
         WM_DRAWITEM if w == CHART => {
             let item = &*(l as *const DRAWITEMSTRUCT);
             let selected = item.itemState & ODS_SELECTED != 0;
-            let brush = CreateSolidBrush(if selected {
-                0x004B3345
-            } else if item.itemID.is_multiple_of(2) {
-                SURFACE
-            } else {
-                0x002A2024
-            });
-            FillRect(item.hDC, &item.rcItem, brush);
+            let frame = item.rcItem;
+            let brush = CreateSolidBrush(if selected { 0x002F3C32 } else { 0x00181918 });
+            FillRect(item.hDC, &frame, brush);
             DeleteObject(brush);
             if item.itemID != u32::MAX {
                 let index = item.itemID as usize;
@@ -512,72 +598,104 @@ unsafe extern "system" fn handle_message(
                         index,
                         label.as_mut_ptr() as LPARAM,
                     );
-                    SetBkMode(item.hDC, TRANSPARENT as i32);
-                    SetTextColor(item.hDC, FOREGROUND);
-                    let mut text = item.rcItem;
-                    if length >= 6 {
-                        let mut rank = item.rcItem;
-                        rank.left += 17;
-                        rank.right = rank.left + 40;
-                        SetTextColor(item.hDC, if selected { ACCENT } else { 0x00AE9AAE });
-                        DrawTextW(
-                            item.hDC,
-                            label.as_mut_ptr(),
-                            2,
-                            &mut rank,
-                            DT_SINGLELINE | DT_VCENTER,
-                        );
-                        SetTextColor(item.hDC, FOREGROUND);
-                    }
-                    text.left += 53;
-                    text.right -= 12;
-                    DrawTextW(
+                    let label = String::from_utf16_lossy(&label[..length as usize]);
+                    let (rank, label) = label.split_once("    ").unwrap_or(("", &label));
+                    let (title, artist) = label.split_once("  ·  ").unwrap_or((label, ""));
+                    draw_label(
                         item.hDC,
-                        label.as_mut_ptr(),
-                        length as i32,
-                        &mut text,
-                        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                        rank,
+                        label_rect(frame, 14, frame.right - frame.left - 49),
+                        if selected { ACCENT } else { MUTED },
+                        false,
                     );
+                    let split = (frame.right - frame.left) * 63 / 100;
+                    let title_right = if artist.is_empty() {
+                        12
+                    } else {
+                        frame.right - frame.left - split + 8
+                    };
+                    draw_label(
+                        item.hDC,
+                        title,
+                        label_rect(frame, 53, title_right),
+                        FOREGROUND,
+                        false,
+                    );
+                    if !artist.is_empty() {
+                        draw_label(item.hDC, artist, label_rect(frame, split, 15), MUTED, false);
+                    }
                 }
             }
             if item.itemState & ODS_FOCUS != 0 {
-                DrawFocusRect(item.hDC, &item.rcItem);
+                DrawFocusRect(item.hDC, &frame);
             }
             1
         }
         WM_DRAWITEM => {
             let item = &*(l as *const DRAWITEMSTRUCT);
-            let background = if item.itemState & ODS_DISABLED != 0 {
-                SURFACE
-            } else if item.itemState & ODS_SELECTED != 0 {
-                0x004862F0
-            } else if w == PLAY_CHART {
-                ACCENT
-            } else {
-                SURFACE
-            };
-            let brush = CreateSolidBrush(background);
-            FillRect(item.hDC, &item.rcItem, brush);
-            DeleteObject(brush);
-            SetBkMode(item.hDC, TRANSPARENT as i32);
-            SetTextColor(
-                item.hDC,
-                if item.itemState & ODS_DISABLED != 0 {
-                    0x008A8186
+            let frame = item.rcItem;
+            let pressed = item.itemState & ODS_SELECTED != 0;
+            let disabled = item.itemState & ODS_DISABLED != 0;
+            if matches!(w, TRENDING | FAVORITES | PLAYLIST) {
+                let art_index = if w == TRENDING {
+                    0
+                } else if w == FAVORITES {
+                    1
                 } else {
-                    FOREGROUND
-                },
-            );
-            let mut label = [0u16; 80];
-            let count = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
-            let mut frame = item.rcItem;
-            DrawTextW(
-                item.hDC,
-                label.as_mut_ptr(),
-                count,
-                &mut frame,
-                DT_SINGLELINE | DT_CENTER | DT_VCENTER,
-            );
+                    2
+                };
+                BACKGROUND_BRUSH.with(|brush| FillRect(item.hDC, &frame, *brush));
+                art::draw(item.hDC, frame, art_index, pressed);
+                let mut title = label_rect(frame, 16, 12);
+                title.top = frame.bottom - 46;
+                let label = text_value(item.hwndItem, 100);
+                CARD_FONT.with(|font| {
+                    let old = SelectObject(item.hDC, *font);
+                    draw_label(item.hDC, &label, title, 0x00FFFFFF, false);
+                    SelectObject(item.hDC, old);
+                });
+            } else {
+                let primary = w == TOGGLE;
+                let in_player = matches!(w, PLAY | MIX | TOGGLE | PREVIOUS | NEXT | SAVE | MORE);
+                if in_player {
+                    TOOLBAR_BRUSH.with(|brush| FillRect(item.hDC, &frame, *brush));
+                } else {
+                    BACKGROUND_BRUSH.with(|brush| FillRect(item.hDC, &frame, *brush));
+                }
+                let fill = if disabled {
+                    TOOLBAR
+                } else if primary && pressed {
+                    0x0077C8A5
+                } else if primary {
+                    ACCENT
+                } else if pressed {
+                    0x003A413B
+                } else {
+                    SURFACE
+                };
+                round_panel(
+                    item.hDC,
+                    frame.left,
+                    frame.top,
+                    frame.right,
+                    frame.bottom,
+                    fill,
+                );
+                let label = text_value(item.hwndItem, 100);
+                draw_label(
+                    item.hDC,
+                    &label,
+                    label_rect(frame, 4, 4),
+                    if disabled {
+                        MUTED
+                    } else if primary {
+                        INK
+                    } else {
+                        FOREGROUND
+                    },
+                    true,
+                );
+            }
             if item.itemState & ODS_FOCUS != 0 {
                 DrawFocusRect(item.hDC, &frame);
             }
@@ -637,7 +755,7 @@ unsafe extern "system" fn handle_message(
         WM_GETMINMAXINFO => {
             let limits = &mut *(l as *mut MINMAXINFO);
             limits.ptMinTrackSize.x = 765;
-            limits.ptMinTrackSize.y = 470;
+            limits.ptMinTrackSize.y = 595;
             0
         }
         WM_CREATE => {
@@ -675,8 +793,20 @@ unsafe extern "system" fn handle_message(
                         }
                         if let Some((title, position, playing)) = window.model.now_playing() {
                             media.update(&title, playing, position);
+                            let label = if playing {
+                                tr!("Pause", "Tạm dừng")
+                            } else {
+                                tr!("Resume", "Phát tiếp")
+                            };
+                            if text_value(window.toggle, 64) != label {
+                                SetWindowTextW(window.toggle, wide(label).as_ptr());
+                            }
                         } else {
                             media.stop();
+                            let label = tr!("Play", "Phát");
+                            if text_value(window.toggle, 64) != label {
+                                SetWindowTextW(window.toggle, wide(label).as_ptr());
+                            }
                         }
                         drop(media);
                         if let Some((status, changed)) = window.model.poll_library() {
@@ -709,8 +839,34 @@ unsafe extern "system" fn handle_message(
                                 window.model.play_link(input);
                             }
                         }
+                        TRENDING => {
+                            window.model.show_trending();
+                            refresh_chart(window);
+                        }
+                        MORE => {
+                            let mut frame = mem::zeroed();
+                            GetWindowRect(window.more, &mut frame);
+                            let action = match popup(
+                                hwnd,
+                                frame.left,
+                                frame.bottom,
+                                &[
+                                    tr!("Retry audio", "Thử lại"),
+                                    tr!("Open saved files", "Mở thư mục lưu"),
+                                    tr!("Send to tray", "Thu vào khay"),
+                                ],
+                            ) {
+                                1 => RETRY,
+                                2 => FOLDER,
+                                3 => TRAY,
+                                _ => 0,
+                            };
+                            if action != 0 {
+                                PostMessageW(hwnd, WM_COMMAND, action, 0);
+                            }
+                        }
                         FAVORITES => {
-                            window.model.toggle_library();
+                            window.model.show_favorites();
                             refresh_chart(window);
                         }
                         PLAYLIST => {
@@ -757,7 +913,16 @@ unsafe extern "system" fn handle_message(
                                 ShowWindow(hwnd, SW_HIDE);
                             }
                         }
-                        TOGGLE => window.model.audio.toggle(),
+                        TOGGLE => {
+                            if window.model.now_playing().is_some() {
+                                window.model.audio.toggle();
+                            } else {
+                                let index = SendMessageW(window.chart, LB_GETCURSEL, 0, 0);
+                                if let Ok(index) = usize::try_from(index) {
+                                    window.model.play_rank(index);
+                                }
+                            }
+                        }
                         RETRY => window.model.retry(),
                         LANGUAGE => {
                             if let Some(code) = choose_language(hwnd, window.language) {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Redesign the Windows and macOS discovery screens with original collection artwork.
+- Improve typography, dark surfaces and playback control hierarchy.
+- Replace the macOS chart dropdown with a scrollable native table and correct duplicate ranks on Windows.
+
 ## 0.2.0
 
 - Offline Favorites with local audio files, source links and named playlists.
