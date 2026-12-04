@@ -3,10 +3,10 @@ use crate::language::tr;
 #[path = "windows_art.rs"]
 mod art;
 
-use std::{cell::RefCell, ffi::c_void, mem, ptr};
+use std::{cell::RefCell, collections::BTreeMap, ffi::c_void, mem, ptr};
 
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
     System::{
         Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
@@ -19,6 +19,7 @@ use windows_sys::Win32::{
         Controls::{
             DRAWITEMSTRUCT, EM_LIMITTEXT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
         },
+        HiDpi::{GetDpiForSystem, GetDpiForWindow},
         Input::KeyboardAndMouse::EnableWindow,
         Shell::{
             Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
@@ -64,29 +65,99 @@ thread_local! {
     static BACKGROUND_BRUSH: HBRUSH = unsafe { CreateSolidBrush(BACKGROUND) };
     static SURFACE_BRUSH: HBRUSH = unsafe { CreateSolidBrush(SURFACE) };
     static TOOLBAR_BRUSH: HBRUSH = unsafe { CreateSolidBrush(TOOLBAR) };
-    static HERO_FONT: HFONT = unsafe { font(23, 700) };
-    static SECTION_FONT: HFONT = unsafe { font(28, 700) };
-    static LABEL_FONT: HFONT = unsafe { font(15, 500) };
-    static CARD_FONT: HFONT = unsafe { font(22, 700) };
+    static FONTS: RefCell<BTreeMap<u32, Fonts>> = const { RefCell::new(BTreeMap::new()) };
 }
 
-unsafe fn font(size: i32, weight: i32) -> HFONT {
-    CreateFontW(
-        -size,
+#[derive(Clone, Copy)]
+struct Dpi(u32);
+
+impl Dpi {
+    unsafe fn for_window(window: HWND) -> Self {
+        let dpi = GetDpiForWindow(window);
+        Self(if dpi == 0 { 96 } else { dpi })
+    }
+
+    fn px(self, value: i32) -> i32 {
+        ((i64::from(value) * i64::from(self.0) + 48) / 96) as i32
+    }
+
+    fn dip(self, value: i32) -> i32 {
+        ((i64::from(value) * 96 + i64::from(self.0) / 2) / i64::from(self.0)) as i32
+    }
+}
+
+struct Fonts([HFONT; 4]);
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        for handle in self.0 {
+            if !handle.is_null() {
+                unsafe {
+                    DeleteObject(handle);
+                }
+            }
+        }
+    }
+}
+
+const LABEL_FONT: usize = 0;
+const HERO_FONT: usize = 1;
+const SECTION_FONT: usize = 2;
+const CARD_FONT: usize = 3;
+
+unsafe fn fonts(dpi: Dpi) -> [HFONT; 4] {
+    FONTS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let handles = cache.entry(dpi.0).or_insert_with(|| {
+            Fonts(
+                [(15, 400), (23, 700), (28, 700), (22, 700)].map(|(size, weight)| {
+                    let height = dpi.px(size);
+                    // Grayscale smoothing avoids color fringes against the dark surfaces.
+                    CreateFontW(
+                        -height,
+                        0,
+                        0,
+                        0,
+                        weight,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        ANTIALIASED_QUALITY as u32,
+                        0,
+                        wide("Segoe UI").as_ptr(),
+                    )
+                }),
+            )
+        });
+        handles.0.map(|handle| {
+            if handle.is_null() {
+                GetStockObject(DEFAULT_GUI_FONT)
+            } else {
+                handle
+            }
+        })
+    })
+}
+
+unsafe extern "system" fn set_child_font(child: HWND, font: LPARAM) -> i32 {
+    SendMessageW(child, WM_SETFONT, font as usize, 0);
+    1
+}
+
+unsafe fn apply_fonts(hwnd: HWND, window: &Window, dpi: Dpi) {
+    let handles = fonts(dpi);
+    EnumChildWindows(hwnd, Some(set_child_font), handles[LABEL_FONT] as LPARAM);
+    SendMessageW(window.hero, WM_SETFONT, handles[HERO_FONT] as WPARAM, 0);
+    SendMessageW(
+        window.section,
+        WM_SETFONT,
+        handles[SECTION_FONT] as WPARAM,
         0,
-        0,
-        0,
-        weight,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        wide("Segoe UI").as_ptr(),
-    )
+    );
+    SendMessageW(window.chart, LB_SETITEMHEIGHT, 0, dpi.px(39) as LPARAM);
 }
 
 struct Window {
@@ -140,6 +211,20 @@ pub fn run() {
         }
 
         let com = CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        let dpi = Dpi(GetDpiForSystem().max(96));
+        let mut work_area = RECT::default();
+        let has_work_area =
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work_area as *mut RECT).cast(), 0) != 0;
+        let width = if has_work_area {
+            dpi.px(1008).min(work_area.right - work_area.left)
+        } else {
+            dpi.px(1008)
+        };
+        let height = if has_work_area {
+            dpi.px(752).min(work_area.bottom - work_area.top)
+        } else {
+            dpi.px(752)
+        };
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
@@ -147,8 +232,8 @@ pub fn run() {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1008,
-            752,
+            width,
+            height,
             ptr::null_mut(),
             ptr::null_mut(),
             instance,
@@ -174,7 +259,7 @@ pub fn run() {
 }
 
 unsafe fn control(window: HWND, name: &str, text: &str, id: usize, style: u32) -> HWND {
-    let handle = CreateWindowExW(
+    CreateWindowExW(
         0,
         wide(name).as_ptr(),
         wide(text).as_ptr(),
@@ -187,14 +272,7 @@ unsafe fn control(window: HWND, name: &str, text: &str, id: usize, style: u32) -
         id as *mut c_void,
         ptr::null_mut(),
         ptr::null(),
-    );
-    SendMessageW(
-        handle,
-        WM_SETFONT,
-        LABEL_FONT.with(|font| *font as usize),
-        1,
-    );
-    handle
+    )
 }
 
 unsafe fn button(hwnd: HWND, label: &str, id: usize) -> HWND {
@@ -208,7 +286,9 @@ unsafe fn create(hwnd: HWND) -> Window {
         "LISTBOX",
         "",
         CHART,
-        WS_VSCROLL | WS_TABSTOP | (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32,
+        WS_VSCROLL
+            | WS_TABSTOP
+            | (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT) as u32,
     );
     let input = control(
         hwnd,
@@ -231,7 +311,7 @@ unsafe fn create(hwnd: HWND) -> Window {
     );
 
     let hero = control(hwnd, "STATIC", "Trend Wave", 0, 0);
-    HERO_FONT.with(|font| SendMessageW(hero, WM_SETFONT, *font as usize, 1));
+
     let window = Window {
         hero,
         heading: control(hwnd, "STATIC", &model.heading(), 0, 0),
@@ -291,7 +371,7 @@ unsafe fn create(hwnd: HWND) -> Window {
     let name = wide(tr!("Playlist name (optional)", "Tên playlist (tùy chọn)"));
     SendMessageW(window.playlist_input, 0x1501, 1, name.as_ptr() as LPARAM);
     SendMessageW(window.playlist_input, EM_LIMITTEXT, 80, 0);
-    SECTION_FONT.with(|font| SendMessageW(window.section, WM_SETFONT, *font as usize, 1));
+    apply_fonts(hwnd, &window, Dpi::for_window(hwnd));
     refresh_chart(&window);
     window
 }
@@ -315,16 +395,28 @@ unsafe fn refresh_chart(window: &Window) {
     EnableWindow(window.chart_play, i32::from(!rows.is_empty()));
 }
 
-unsafe fn resize(window: &Window, width: i32, height: i32) {
+unsafe fn resize(window: &Window, width: i32, height: i32, dpi: Dpi) {
+    let width = dpi.dip(width);
+    let height = dpi.dip(height);
+    let place = |handle, x, y, w, h, repaint| {
+        MoveWindow(
+            handle,
+            dpi.px(x),
+            dpi.px(y),
+            dpi.px(x + w) - dpi.px(x),
+            dpi.px(y + h) - dpi.px(y),
+            repaint,
+        );
+    };
     let width = width.max(735);
     let band = (height - 128).max(418);
     let margin = 26;
     let card_width = (width - 2 * margin - 28) / 3;
-    MoveWindow(window.hero, margin, 16, 240, 36, 1);
-    MoveWindow(window.language, width - 120, 18, 94, 32, 1);
-    MoveWindow(window.refresh, width - 224, 18, 94, 32, 1);
-    MoveWindow(window.trending, margin, 67, card_width, 142, 1);
-    MoveWindow(
+    place(window.hero, margin, 16, 240, 36, 1);
+    place(window.language, width - 120, 18, 94, 32, 1);
+    place(window.refresh, width - 224, 18, 94, 32, 1);
+    place(window.trending, margin, 67, card_width, 142, 1);
+    place(
         window.favorites,
         margin + card_width + 14,
         67,
@@ -332,7 +424,7 @@ unsafe fn resize(window: &Window, width: i32, height: i32) {
         142,
         1,
     );
-    MoveWindow(
+    place(
         window.playlist,
         margin + (card_width + 14) * 2,
         67,
@@ -340,11 +432,11 @@ unsafe fn resize(window: &Window, width: i32, height: i32) {
         142,
         1,
     );
-    MoveWindow(window.section, margin, 231, width - 355, 40, 1);
-    MoveWindow(window.heading, margin, 270, width - 300, 24, 1);
-    MoveWindow(window.playlist_label, width - 281, 241, 103, 23, 1);
-    MoveWindow(window.playlist_input, width - 174, 232, 148, 34, 1);
-    MoveWindow(
+    place(window.section, margin, 231, width - 355, 40, 1);
+    place(window.heading, margin, 270, width - 300, 24, 1);
+    place(window.playlist_label, width - 281, 241, 103, 23, 1);
+    place(window.playlist_input, width - 174, 232, 148, 34, 1);
+    place(
         window.chart,
         margin,
         306,
@@ -353,7 +445,7 @@ unsafe fn resize(window: &Window, width: i32, height: i32) {
         1,
     );
     let middle = width / 2;
-    MoveWindow(
+    place(
         window.status,
         margin + 13,
         band + 19,
@@ -361,23 +453,31 @@ unsafe fn resize(window: &Window, width: i32, height: i32) {
         32,
         1,
     );
-    MoveWindow(window.previous, middle - 145, band + 12, 71, 36, 1);
-    MoveWindow(window.toggle, middle - 64, band + 12, 128, 36, 1);
-    MoveWindow(window.next, middle + 74, band + 12, 71, 36, 1);
-    MoveWindow(window.save, width - 226, band + 12, 118, 36, 1);
-    MoveWindow(window.more, width - 99, band + 12, 60, 36, 1);
-    MoveWindow(window.input_label, margin + 13, band + 62, 164, 24, 1);
-    MoveWindow(window.input, margin + 178, band + 58, width - 452, 34, 1);
-    MoveWindow(window.play, width - 238, band + 57, 95, 36, 1);
-    MoveWindow(window.mix, width - 133, band + 57, 94, 36, 1);
-    MoveWindow(window.chart_play, width - 168, 270, 142, 29, 1);
+    place(window.previous, middle - 145, band + 12, 71, 36, 1);
+    place(window.toggle, middle - 64, band + 12, 128, 36, 1);
+    place(window.next, middle + 74, band + 12, 71, 36, 1);
+    place(window.save, width - 226, band + 12, 118, 36, 1);
+    place(window.more, width - 99, band + 12, 60, 36, 1);
+    place(window.input_label, margin + 13, band + 62, 164, 24, 1);
+    place(window.input, margin + 178, band + 58, width - 452, 34, 1);
+    place(window.play, width - 238, band + 57, 95, 36, 1);
+    place(window.mix, width - 133, band + 57, 94, 36, 1);
+    place(window.chart_play, width - 168, 270, 142, 29, 1);
 }
 
-unsafe fn round_panel(dc: HDC, left: i32, top: i32, right: i32, bottom: i32, color: u32) {
+unsafe fn round_panel(
+    dc: HDC,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    color: u32,
+    radius: i32,
+) {
     let brush = CreateSolidBrush(color);
     let before_brush = SelectObject(dc, brush);
     let before_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-    RoundRect(dc, left, top, right, bottom, 17, 17);
+    RoundRect(dc, left, top, right, bottom, radius, radius);
     SelectObject(dc, before_pen);
     SelectObject(dc, before_brush);
     DeleteObject(brush);
@@ -531,14 +631,23 @@ unsafe extern "system" fn handle_message(
     w: WPARAM,
     l: LPARAM,
 ) -> LRESULT {
+    let dpi = Dpi::for_window(hwnd);
     match message {
         WM_ERASEBKGND => {
             let dc = w as HDC;
             let mut frame = mem::zeroed();
             GetClientRect(hwnd, &mut frame);
             BACKGROUND_BRUSH.with(|brush| FillRect(dc, &frame, *brush));
-            let band = (frame.bottom - 128).max(418);
-            round_panel(dc, 26, band, frame.right - 26, frame.bottom - 14, TOOLBAR);
+            let band = dpi.px((dpi.dip(frame.bottom) - 128).max(418));
+            round_panel(
+                dc,
+                dpi.px(26),
+                band,
+                frame.right - dpi.px(26),
+                frame.bottom - dpi.px(14),
+                TOOLBAR,
+                dpi.px(17),
+            );
             1
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
@@ -577,11 +686,12 @@ unsafe extern "system" fn handle_message(
         }
         WM_MEASUREITEM if w == CHART => {
             let item = &mut *(l as *mut MEASUREITEMSTRUCT);
-            item.itemHeight = 39;
+            item.itemHeight = dpi.px(39) as u32;
             1
         }
         WM_DRAWITEM if w == CHART => {
             let item = &*(l as *const DRAWITEMSTRUCT);
+            let old_font = SelectObject(item.hDC, fonts(dpi)[LABEL_FONT]);
             let selected = item.itemState & ODS_SELECTED != 0;
             let frame = item.rcItem;
             let brush = CreateSolidBrush(if selected { 0x002F3C32 } else { 0x00181918 });
@@ -604,31 +714,38 @@ unsafe extern "system" fn handle_message(
                     draw_label(
                         item.hDC,
                         rank,
-                        label_rect(frame, 14, frame.right - frame.left - 49),
+                        label_rect(frame, dpi.px(14), frame.right - frame.left - dpi.px(49)),
                         if selected { ACCENT } else { MUTED },
                         false,
                     );
                     let split = (frame.right - frame.left) * 63 / 100;
                     let title_right = if artist.is_empty() {
-                        12
+                        dpi.px(12)
                     } else {
-                        frame.right - frame.left - split + 8
+                        frame.right - frame.left - split + dpi.px(8)
                     };
                     draw_label(
                         item.hDC,
                         title,
-                        label_rect(frame, 53, title_right),
+                        label_rect(frame, dpi.px(53), title_right),
                         FOREGROUND,
                         false,
                     );
                     if !artist.is_empty() {
-                        draw_label(item.hDC, artist, label_rect(frame, split, 15), MUTED, false);
+                        draw_label(
+                            item.hDC,
+                            artist,
+                            label_rect(frame, split, dpi.px(15)),
+                            MUTED,
+                            false,
+                        );
                     }
                 }
             }
             if item.itemState & ODS_FOCUS != 0 {
                 DrawFocusRect(item.hDC, &frame);
             }
+            SelectObject(item.hDC, old_font);
             1
         }
         WM_DRAWITEM => {
@@ -636,7 +753,12 @@ unsafe extern "system" fn handle_message(
             let frame = item.rcItem;
             let pressed = item.itemState & ODS_SELECTED != 0;
             let disabled = item.itemState & ODS_DISABLED != 0;
-            if matches!(w, TRENDING | FAVORITES | PLAYLIST) {
+            let card = matches!(w, TRENDING | FAVORITES | PLAYLIST);
+            let old_font = SelectObject(
+                item.hDC,
+                fonts(dpi)[if card { CARD_FONT } else { LABEL_FONT }],
+            );
+            if card {
                 let art_index = if w == TRENDING {
                     0
                 } else if w == FAVORITES {
@@ -645,15 +767,11 @@ unsafe extern "system" fn handle_message(
                     2
                 };
                 BACKGROUND_BRUSH.with(|brush| FillRect(item.hDC, &frame, *brush));
-                art::draw(item.hDC, frame, art_index, pressed);
-                let mut title = label_rect(frame, 16, 12);
-                title.top = frame.bottom - 46;
+                art::draw(item.hDC, frame, art_index, pressed, dpi);
+                let mut title = label_rect(frame, dpi.px(16), dpi.px(12));
+                title.top = frame.bottom - dpi.px(46);
                 let label = text_value(item.hwndItem, 100);
-                CARD_FONT.with(|font| {
-                    let old = SelectObject(item.hDC, *font);
-                    draw_label(item.hDC, &label, title, 0x00FFFFFF, false);
-                    SelectObject(item.hDC, old);
-                });
+                draw_label(item.hDC, &label, title, 0x00FFFFFF, false);
             } else {
                 let primary = w == TOGGLE;
                 let in_player = matches!(w, PLAY | MIX | TOGGLE | PREVIOUS | NEXT | SAVE | MORE);
@@ -680,12 +798,13 @@ unsafe extern "system" fn handle_message(
                     frame.right,
                     frame.bottom,
                     fill,
+                    dpi.px(17),
                 );
                 let label = text_value(item.hwndItem, 100);
                 draw_label(
                     item.hDC,
                     &label,
-                    label_rect(frame, 4, 4),
+                    label_rect(frame, dpi.px(4), dpi.px(4)),
                     if disabled {
                         MUTED
                     } else if primary {
@@ -699,6 +818,7 @@ unsafe extern "system" fn handle_message(
             if item.itemState & ODS_FOCUS != 0 {
                 DrawFocusRect(item.hDC, &frame);
             }
+            SelectObject(item.hDC, old_font);
             1
         }
         TRAY_MESSAGE => {
@@ -754,8 +874,40 @@ unsafe extern "system" fn handle_message(
         }
         WM_GETMINMAXINFO => {
             let limits = &mut *(l as *mut MINMAXINFO);
-            limits.ptMinTrackSize.x = 765;
-            limits.ptMinTrackSize.y = 595;
+            limits.ptMinTrackSize.x = dpi.px(765);
+            limits.ptMinTrackSize.y = dpi.px(595);
+            0
+        }
+        WM_DPICHANGED => {
+            let new_dpi = Dpi((w as u32 & 0xffff).max(96));
+            STATE.with(|state| {
+                if let Some(window) = state.borrow().as_ref() {
+                    apply_fonts(hwnd, window, new_dpi);
+                }
+            });
+            let suggested = &*(l as *const RECT);
+            SetWindowPos(
+                hwnd,
+                ptr::null_mut(),
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+            let mut client = RECT::default();
+            GetClientRect(hwnd, &mut client);
+            STATE.with(|state| {
+                if let Some(window) = state.borrow().as_ref() {
+                    resize(window, client.right, client.bottom, new_dpi);
+                }
+            });
+            RedrawWindow(
+                hwnd,
+                ptr::null(),
+                ptr::null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+            );
             0
         }
         WM_CREATE => {
@@ -771,8 +923,13 @@ unsafe extern "system" fn handle_message(
                     return;
                 };
                 match message {
-                    WM_SIZE => {
-                        resize(window, (l & 0xffff) as i32, ((l >> 16) & 0xffff) as i32);
+                    WM_SIZE if w as u32 != SIZE_MINIMIZED => {
+                        resize(
+                            window,
+                            (l & 0xffff) as i32,
+                            ((l >> 16) & 0xffff) as i32,
+                            dpi,
+                        );
                         InvalidateRect(hwnd, ptr::null(), 1);
                     }
                     WM_TIMER => {
@@ -988,5 +1145,20 @@ unsafe extern "system" fn handle_message(
             0
         }
         _ => DefWindowProcW(hwnd, message, w, l),
+    }
+}
+
+#[cfg(test)]
+mod dpi_tests {
+    use super::Dpi;
+
+    #[test]
+    fn layout_and_font_sizes_follow_monitor_scale() {
+        for (dpi, expected) in [(96, 100), (120, 125), (144, 150), (192, 200)] {
+            let dpi = Dpi(dpi);
+            assert_eq!(dpi.px(100), expected);
+            assert_eq!(dpi.dip(expected), 100);
+        }
+        assert_eq!(Dpi(120).px(15), 19);
     }
 }

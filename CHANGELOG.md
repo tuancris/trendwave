@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- Render Windows text at the monitor's native DPI and rebuild fonts when moving between displays.
+- Use grayscale text smoothing and keep the initial window inside the desktop work area.
+
 ## 0.2.1
 
 - Redesign the Windows and macOS discovery screens with original collection artwork.

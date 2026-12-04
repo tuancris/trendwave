@@ -30,7 +30,7 @@ static PIXELS: LazyLock<Option<Vec<u8>>> = LazyLock::new(|| {
     Some(buffer)
 });
 
-pub unsafe fn draw(dc: HDC, frame: RECT, index: i32, pressed: bool) {
+pub unsafe fn draw(dc: HDC, frame: RECT, index: i32, pressed: bool, dpi: super::Dpi) {
     let width = frame.right - frame.left;
     let height = frame.bottom - frame.top;
     if width <= 0 || height <= 0 {
@@ -44,6 +44,7 @@ pub unsafe fn draw(dc: HDC, frame: RECT, index: i32, pressed: bool) {
             frame.right,
             frame.bottom,
             super::SURFACE,
+            dpi.px(17),
         );
         return;
     };
@@ -56,8 +57,8 @@ pub unsafe fn draw(dc: HDC, frame: RECT, index: i32, pressed: bool) {
         frame.top,
         frame.right + 1,
         frame.bottom + 1,
-        18,
-        18,
+        dpi.px(18),
+        dpi.px(18),
     );
     if !region.is_null() {
         ExtSelectClipRgn(dc, region, RGN_AND);
@@ -90,7 +91,7 @@ pub unsafe fn draw(dc: HDC, frame: RECT, index: i32, pressed: bool) {
         let brush = CreateSolidBrush(super::ACCENT);
         let outline = RECT {
             left: frame.left,
-            top: frame.bottom - 3,
+            top: frame.bottom - dpi.px(3),
             right: frame.right,
             bottom: frame.bottom,
         };
