@@ -1,3 +1,5 @@
+use crate::language::tr;
+
 use std::{cell::RefCell, ffi::c_void, mem, ptr};
 
 use windows_sys::Win32::{
@@ -21,6 +23,8 @@ const REFRESH: usize = 5;
 const PREVIOUS: usize = 6;
 const NEXT: usize = 7;
 const RETRY: usize = 8;
+const LANGUAGE: usize = 9;
+const TOOLBAR: u32 = 0x00241B23;
 const ACCENT: u32 = 0x005B78FF;
 const SURFACE: u32 = 0x00231B1B;
 const BACKGROUND: u32 = 0x00110E11;
@@ -29,6 +33,7 @@ const FOREGROUND: u32 = 0x00F9F3F6;
 thread_local! {
     static BACKGROUND_BRUSH: HBRUSH = unsafe { CreateSolidBrush(BACKGROUND) };
     static SURFACE_BRUSH: HBRUSH = unsafe { CreateSolidBrush(SURFACE) };
+    static TOOLBAR_BRUSH: HBRUSH = unsafe { CreateSolidBrush(TOOLBAR) };
     static HERO_FONT: HFONT = unsafe {
         CreateFontW(-34, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr())
     };
@@ -49,6 +54,7 @@ struct Window {
     previous: HWND,
     next: HWND,
     retry: HWND,
+    language: HWND,
 }
 
 thread_local! {
@@ -81,8 +87,8 @@ pub fn run() {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            770,
-            570,
+            880,
+            650,
             ptr::null_mut(),
             ptr::null_mut(),
             instance,
@@ -148,12 +154,15 @@ unsafe fn create(hwnd: HWND) -> Window {
         0,
         WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
     );
-    let placeholder = wide("Dán link video, bài ảnh hoặc sound TikTok");
+    let placeholder = wide(tr!(
+        "Paste a TikTok video, photo or sound link",
+        "Dán link video, bài ảnh hoặc sound TikTok"
+    ));
     SendMessageW(input, 0x1501, 1, placeholder.as_ptr() as LPARAM);
     let chart_play = control(
         hwnd,
         "BUTTON",
-        "Phát bài đã chọn",
+        tr!("Play selected", "Phát bài đã chọn"),
         PLAY_CHART,
         WS_TABSTOP | BS_OWNERDRAW as u32,
     );
@@ -167,25 +176,32 @@ unsafe fn create(hwnd: HWND) -> Window {
         play: control(
             hwnd,
             "BUTTON",
-            "Phát link",
+            tr!("Play link", "Phát link"),
             PLAY,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         ),
         toggle: control(
             hwnd,
             "BUTTON",
-            "Phát / Tạm dừng",
+            tr!("Play / Pause", "Phát / Tạm dừng"),
             TOGGLE,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         ),
         input,
-        input_label: control(hwnd, "STATIC", "Phát từ link bài đăng TikTok", 0, 0),
+        input_label: control(
+            hwnd,
+            "STATIC",
+            tr!("Play a TikTok link", "Phát từ link bài đăng TikTok"),
+            0,
+            0,
+        ),
         chart,
         chart_play,
-        refresh: button(hwnd, "Làm mới", REFRESH),
-        previous: button(hwnd, "Bài trước", PREVIOUS),
-        next: button(hwnd, "Bài sau", NEXT),
-        retry: button(hwnd, "Thử lại", RETRY),
+        refresh: button(hwnd, tr!("Refresh", "Làm mới"), REFRESH),
+        previous: button(hwnd, tr!("Previous", "Bài trước"), PREVIOUS),
+        next: button(hwnd, tr!("Next", "Bài sau"), NEXT),
+        retry: button(hwnd, tr!("Retry", "Thử lại"), RETRY),
+        language: button(hwnd, tr!("Language", "Ngôn ngữ"), LANGUAGE),
         model,
     };
     refresh_chart(&window);
@@ -212,21 +228,69 @@ unsafe fn refresh_chart(window: &Window) {
 
 unsafe fn resize(window: &Window, width: i32, height: i32) {
     let width = width.max(570);
-    let band = (height - 117).max(172);
-    MoveWindow(window.hero, 24, 20, width - 48, 45, 1);
-    MoveWindow(window.heading, 26, 72, width - 154, 25, 1);
-    MoveWindow(window.refresh, width - 119, 62, 95, 29, 1);
-    MoveWindow(window.chart, 24, 105, width - 48, (band - 115).max(45), 1);
-    MoveWindow(window.chart_play, 24, band, 140, 30, 1);
-    MoveWindow(window.toggle, 174, band, 127, 30, 1);
-    MoveWindow(window.previous, 311, band, 76, 30, 1);
-    MoveWindow(window.next, 397, band, 76, 30, 1);
-    MoveWindow(window.retry, 483, band, 70, 30, 1);
-    MoveWindow(window.status, 26, band + 34, width - 52, 24, 1);
-    MoveWindow(window.input_label, 26, band + 61, width - 52, 17, 1);
-    MoveWindow(window.input, 24, band + 81, width - 158, 25, 1);
-    MoveWindow(window.play, width - 125, band + 79, 101, 30, 1);
+    let band = (height - 141).max(172);
+    MoveWindow(window.hero, 42, 22, width - 170, 45, 1);
+    MoveWindow(window.heading, 44, 73, width - 180, 25, 1);
+    MoveWindow(window.refresh, width - 134, 67, 96, 30, 1);
+    MoveWindow(window.language, width - 134, 27, 96, 30, 1);
+    MoveWindow(window.chart, 24, 120, width - 48, (band - 136).max(38), 1);
+    MoveWindow(window.chart_play, 39, band + 4, 140, 30, 1);
+    MoveWindow(window.toggle, 189, band + 4, 127, 30, 1);
+    MoveWindow(window.previous, 326, band + 4, 76, 30, 1);
+    MoveWindow(window.next, 412, band + 4, 76, 30, 1);
+    MoveWindow(window.retry, 498, band + 4, 70, 30, 1);
+    MoveWindow(window.status, 41, band + 42, width - 82, 24, 1);
+    MoveWindow(window.input_label, 41, band + 70, width - 82, 17, 1);
+    MoveWindow(window.input, 39, band + 91, width - 188, 25, 1);
+    MoveWindow(window.play, width - 140, band + 88, 101, 30, 1);
 }
+unsafe fn round_panel(dc: HDC, left: i32, top: i32, right: i32, bottom: i32, color: u32) {
+    let brush = CreateSolidBrush(color);
+    let before_brush = SelectObject(dc, brush);
+    let before_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, left, top, right, bottom, 17, 17);
+    SelectObject(dc, before_pen);
+    SelectObject(dc, before_brush);
+    DeleteObject(brush);
+}
+
+unsafe fn choose_language(window: HWND, button: HWND) -> Option<&'static str> {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return None;
+    }
+    let checked = crate::language::current() == crate::language::Language::English;
+    AppendMenuW(
+        menu,
+        if checked { MF_CHECKED } else { MF_STRING },
+        1,
+        wide("English").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        if checked { MF_STRING } else { MF_CHECKED },
+        2,
+        wide("Tiếng Việt").as_ptr(),
+    );
+    let mut frame = mem::zeroed();
+    GetWindowRect(button, &mut frame);
+    let selected = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_NONOTIFY,
+        frame.left,
+        frame.bottom,
+        0,
+        window,
+        ptr::null(),
+    );
+    DestroyMenu(menu);
+    match selected {
+        1 => Some("en"),
+        2 => Some("vi"),
+        _ => None,
+    }
+}
+
 unsafe extern "system" fn handle_message(
     hwnd: HWND,
     message: u32,
@@ -234,15 +298,35 @@ unsafe extern "system" fn handle_message(
     l: LPARAM,
 ) -> LRESULT {
     match message {
+        WM_ERASEBKGND => {
+            let dc = w as HDC;
+            let mut frame = mem::zeroed();
+            GetClientRect(hwnd, &mut frame);
+            BACKGROUND_BRUSH.with(|brush| FillRect(dc, &frame, *brush));
+            let band = (frame.bottom - 141).max(172);
+            round_panel(dc, 24, 12, frame.right - 24, 105, TOOLBAR);
+            round_panel(
+                dc,
+                24,
+                band - 7,
+                frame.right - 24,
+                frame.bottom - 12,
+                TOOLBAR,
+            );
+            1
+        }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let dc = w as HDC;
             let surface = message != WM_CTLCOLORSTATIC;
             SetTextColor(dc, FOREGROUND);
-            SetBkColor(dc, if surface { SURFACE } else { BACKGROUND });
+            if !surface {
+                SetBkMode(dc, TRANSPARENT as i32);
+            }
+            SetBkColor(dc, if surface { SURFACE } else { TOOLBAR });
             if surface {
                 SURFACE_BRUSH.with(|brush| *brush as LRESULT)
             } else {
-                BACKGROUND_BRUSH.with(|brush| *brush as LRESULT)
+                TOOLBAR_BRUSH.with(|brush| *brush as LRESULT)
             }
         }
         WM_MEASUREITEM if w == CHART => {
@@ -276,7 +360,21 @@ unsafe extern "system" fn handle_message(
                     SetBkMode(item.hDC, TRANSPARENT as i32);
                     SetTextColor(item.hDC, FOREGROUND);
                     let mut text = item.rcItem;
-                    text.left += 16;
+                    if length >= 6 {
+                        let mut rank = item.rcItem;
+                        rank.left += 17;
+                        rank.right = rank.left + 40;
+                        SetTextColor(item.hDC, if selected { ACCENT } else { 0x00AE9AAE });
+                        DrawTextW(
+                            item.hDC,
+                            label.as_mut_ptr(),
+                            2,
+                            &mut rank,
+                            DT_SINGLELINE | DT_VCENTER,
+                        );
+                        SetTextColor(item.hDC, FOREGROUND);
+                    }
+                    text.left += 53;
                     text.right -= 12;
                     DrawTextW(
                         item.hDC,
@@ -349,7 +447,10 @@ unsafe extern "system" fn handle_message(
                     return;
                 };
                 match message {
-                    WM_SIZE => resize(window, (l & 0xffff) as i32, ((l >> 16) & 0xffff) as i32),
+                    WM_SIZE => {
+                        resize(window, (l & 0xffff) as i32, ((l >> 16) & 0xffff) as i32);
+                        InvalidateRect(hwnd, ptr::null(), 1);
+                    }
                     WM_TIMER => {
                         if window.model.poll_chart() {
                             refresh_chart(window);
@@ -374,12 +475,34 @@ unsafe extern "system" fn handle_message(
                             } else {
                                 SetWindowTextW(
                                     window.status,
-                                    wide("Dán link TikTok (tối đa 2048 ký tự).").as_ptr(),
+                                    wide(tr!(
+                                        "Enter a TikTok URL (up to 2,048 characters).",
+                                        "Dán link TikTok (tối đa 2048 ký tự)."
+                                    ))
+                                    .as_ptr(),
                                 );
                             }
                         }
                         TOGGLE => window.model.audio.toggle(),
                         RETRY => window.model.retry(),
+                        LANGUAGE => {
+                            if let Some(code) = choose_language(hwnd, window.language) {
+                                if code != tr!("en", "vi") {
+                                    if crate::language::restart(code).is_ok() {
+                                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                                    } else {
+                                        SetWindowTextW(
+                                            window.status,
+                                            wide(tr!(
+                                                "Could not save the language.",
+                                                "Không lưu được ngôn ngữ."
+                                            ))
+                                            .as_ptr(),
+                                        );
+                                    }
+                                }
+                            }
+                        }
                         REFRESH => {
                             if window.model.refresh() {
                                 EnableWindow(window.refresh, 0);

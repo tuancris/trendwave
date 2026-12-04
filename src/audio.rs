@@ -1,3 +1,5 @@
+use crate::language::tr;
+
 use std::{
     cell::Cell,
     io::Cursor,
@@ -70,17 +72,24 @@ fn worker(incoming: Receiver<Command>, events: Sender<(usize, Event)>) {
                 generation = id;
                 active = None;
                 pending = Some((generation, url));
-                let _ = events.send((generation, Event::Status("Đang mở âm thanh…".into())));
+                let _ = events.send((
+                    generation,
+                    Event::Status(tr!("Loading audio…", "Đang mở âm thanh…").into()),
+                ));
             }
             Ok(Command::Toggle) => {
                 if let Some((_, player)) = active.as_ref() {
                     let player: &Player = player;
                     if player.is_paused() {
                         player.play();
-                        let _ = events.send((generation, Event::Status("Đang phát".into())));
+                        let _ = events.send((
+                            generation,
+                            Event::Status(tr!("Playing", "Đang phát").into()),
+                        ));
                     } else {
                         player.pause();
-                        let _ = events.send((generation, Event::Status("Tạm dừng".into())));
+                        let _ = events
+                            .send((generation, Event::Status(tr!("Paused", "Tạm dừng").into())));
                     }
                 }
             }
@@ -93,10 +102,18 @@ fn worker(incoming: Receiver<Command>, events: Sender<(usize, Event)>) {
                 continue;
             }
             match result.and_then(|(bytes, kind)| {
-                let source = Decoder::try_from(Cursor::new(bytes))
-                    .map_err(|_| "Định dạng nguồn phát chưa được hỗ trợ.")?;
-                let output = DeviceSinkBuilder::open_default_sink()
-                    .map_err(|_| "Không mở được thiết bị âm thanh.")?;
+                let source = Decoder::try_from(Cursor::new(bytes)).map_err(|_| {
+                    tr!(
+                        "This audio format is unsupported.",
+                        "Định dạng nguồn phát chưa được hỗ trợ."
+                    )
+                })?;
+                let output = DeviceSinkBuilder::open_default_sink().map_err(|_| {
+                    tr!(
+                        "Could not open the audio device.",
+                        "Không mở được thiết bị âm thanh."
+                    )
+                })?;
                 let player = Player::connect_new(output.mixer());
                 player.append(source);
                 Ok(((output, player), kind))
@@ -107,8 +124,12 @@ fn worker(incoming: Receiver<Command>, events: Sender<(usize, Event)>) {
                         generation,
                         Event::Status(
                             match kind {
-                                MediaKind::Sound => "Đang phát sound TikTok",
-                                MediaKind::Video => "Đang phát âm thanh của video",
+                                MediaKind::Sound => {
+                                    tr!("Playing TikTok sound", "Đang phát sound TikTok")
+                                }
+                                MediaKind::Video => {
+                                    tr!("Playing the video's audio", "Đang phát âm thanh của video")
+                                }
                             }
                             .into(),
                         ),

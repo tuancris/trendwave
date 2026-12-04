@@ -1,3 +1,5 @@
+use crate::language::tr;
+
 use std::{
     cell::RefCell,
     ffi::{CStr, CString},
@@ -74,7 +76,7 @@ define_class!(
                         if !link.is_empty() && link.len() <= 2048 {
                             state.model.play_link(link.into_owned());
                         } else {
-                            set_text(&state.status, "Dán link TikTok (tối đa 2048 ký tự).");
+                            set_text(&state.status, tr!("Enter a TikTok URL (up to 2,048 characters).", "Dán link TikTok (tối đa 2048 ký tự)."));
                         }
                     }
                 }
@@ -120,6 +122,28 @@ define_class!(
         fn retry(&self, _: &AnyObject) {
             if let Some(state) = &*self.ivars().borrow() {
                 state.model.retry();
+            }
+        }
+
+        #[unsafe(method(chooseLanguage:))]
+        fn choose_language(&self, _: &AnyObject) {
+            unsafe {
+                let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+                let title = text(tr!("Choose your language", "Chọn ngôn ngữ"));
+                let _: () = msg_send![&*alert, setMessageText: &*title];
+                for name in ["English", "Tiếng Việt", tr!("Cancel", "Hủy")] {
+                    let title = text(name);
+                    let _: Retained<AnyObject> = msg_send![&*alert, addButtonWithTitle: &*title];
+                }
+                let answer: isize = msg_send![&*alert, runModal];
+                let code = match answer { 1000 => "en", 1001 => "vi", _ => return };
+                if code == tr!("en", "vi") { return; }
+                if crate::language::restart(code).is_ok() {
+                    let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+                    let _: () = msg_send![&*app, terminate: self];
+                } else if let Some(state) = &*self.ivars().borrow() {
+                    set_text(&state.status, tr!("Could not save the language.", "Không lưu được ngôn ngữ."));
+                }
             }
         }
 
@@ -207,6 +231,20 @@ unsafe fn refresh_chart(chart: &AnyObject, heading: &AnyObject, play: &AnyObject
     let _: () = msg_send![play, setEnabled: !rows.is_empty()];
 }
 
+unsafe fn panel(parent: &AnyObject, frame: Rect) {
+    let panel: Retained<AnyObject> = msg_send![class!(NSBox), new];
+    let color: Retained<AnyObject> = msg_send![class!(NSColor),
+        colorWithSRGBRed: 0.15f64, green: 0.11f64, blue: 0.14f64, alpha: 1.0f64];
+    let line: Retained<AnyObject> = msg_send![class!(NSColor),
+        colorWithSRGBRed: 0.28f64, green: 0.21f64, blue: 0.25f64, alpha: 1.0f64];
+    let _: () = msg_send![&*panel, setBoxType: 4usize];
+    let _: () = msg_send![&*panel, setFillColor: &*color];
+    let _: () = msg_send![&*panel, setBorderColor: &*line];
+    let _: () = msg_send![&*panel, setBorderWidth: 1.0f64];
+    let _: () = msg_send![&*panel, setCornerRadius: 14.0f64];
+    place(parent, &panel, frame);
+}
+
 pub fn run() {
     autoreleasepool(|_| unsafe {
         let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
@@ -231,7 +269,16 @@ pub fn run() {
         let controller: Retained<Controller> = msg_send![super(controller), init];
         let _: () = msg_send![&*window, setDelegate: &*controller];
 
+        panel(&parent, rect(12.0, 234.0, 696.0, 101.0));
+        panel(&parent, rect(12.0, 15.0, 696.0, 162.0));
         let model = Model::new();
+        button(
+            &parent,
+            &controller,
+            tr!("Language", "Ngôn ngữ"),
+            sel!(chooseLanguage:),
+            rect(602.0, 288.0, 98.0, 32.0),
+        );
         let hero_text = text("Trend Wave");
         let hero: Retained<AnyObject> =
             msg_send![class!(NSTextField), labelWithString: &*hero_text];
@@ -241,20 +288,23 @@ pub fn run() {
         let empty = text("");
         let input: Retained<AnyObject> =
             msg_send![class!(NSTextField), textFieldWithString: &*empty];
-        let placeholder = text("Dán link video, bài ảnh hoặc sound TikTok");
+        let placeholder = text(tr!(
+            "Paste a TikTok video, photo or sound link",
+            "Dán link video, bài ảnh hoặc sound TikTok"
+        ));
         let _: () = msg_send![&*input, setPlaceholderString: &*placeholder];
         place(&parent, &input, rect(20.0, 32.0, 465.0, 26.0));
         button(
             &parent,
             &controller,
-            "Phát link",
+            tr!("Play link", "Phát link"),
             sel!(playLink:),
             rect(492.0, 28.0, 96.0, 32.0),
         );
         button(
             &parent,
             &controller,
-            "Phát / Tạm dừng",
+            tr!("Play / Pause", "Phát / Tạm dừng"),
             sel!(togglePlayback:),
             rect(598.0, 28.0, 102.0, 32.0),
         );
@@ -272,35 +322,35 @@ pub fn run() {
         let play = button(
             &parent,
             &controller,
-            "Phát bài đã chọn",
+            tr!("Play selected", "Phát bài đã chọn"),
             sel!(playChart:),
             rect(552.0, 190.0, 148.0, 34.0),
         );
         let refresh = button(
             &parent,
             &controller,
-            "Làm mới",
+            tr!("Refresh", "Làm mới"),
             sel!(refreshChart:),
             rect(602.0, 238.0, 98.0, 32.0),
         );
         button(
             &parent,
             &controller,
-            "Bài trước",
+            tr!("Previous", "Bài trước"),
             sel!(previousTrack:),
             rect(20.0, 137.0, 92.0, 32.0),
         );
         button(
             &parent,
             &controller,
-            "Bài sau",
+            tr!("Next", "Bài sau"),
             sel!(nextTrack:),
             rect(120.0, 137.0, 92.0, 32.0),
         );
         button(
             &parent,
             &controller,
-            "Thử lại",
+            tr!("Retry", "Thử lại"),
             sel!(retryTrack:),
             rect(220.0, 137.0, 92.0, 32.0),
         );

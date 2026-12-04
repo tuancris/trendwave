@@ -3,6 +3,7 @@
 mod audio;
 mod catalog;
 mod discovery;
+mod language;
 mod model;
 
 #[cfg(target_os = "macos")]

@@ -6,6 +6,10 @@ A native Windows and macOS player for discovering and listening to TikTok sounds
 
 [Tiếng Việt](README.vi.md)
 
+## Install and choose a language
+
+On Windows, open the **setup EXE** and choose **English** or **Tiếng Việt** in the English language picker. Setup and the app use that selection. You can switch later with the **Language** control in the app. The portable EXE and macOS app also support the same setting.
+
 ## Listen
 
 Open the app to load the current [TokConnect Hot Sounds chart](https://tokconnect.com/trends/songs/). Select an entry and press **Phát bài đã chọn**, or double-click its row on Windows. The app resolves audio when you select a sound, plays it in memory and advances through available entries when a sound ends. The bottom field accepts a public TikTok post link for direct playback.

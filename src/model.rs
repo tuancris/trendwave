@@ -1,3 +1,5 @@
+use crate::language::tr;
+
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -9,8 +11,6 @@ use crate::{
     catalog::Chart,
     discovery,
 };
-
-const LOADING: &str = "Đang tải danh sách…";
 
 struct Track {
     url: String,
@@ -34,7 +34,9 @@ impl Model {
         let (sender, updates) = mpsc::channel();
         let model = Self {
             audio: Audio::new(),
-            chart: RefCell::new(Err(LOADING.into())),
+            chart: RefCell::new(Err(
+                tr!("Loading trending sounds…", "Đang tải danh sách…").into()
+            )),
             notice: RefCell::new(None),
             source: snapshot(),
             fetching: Cell::new(false),
@@ -50,7 +52,9 @@ impl Model {
         if self.fetching.replace(true) {
             return false;
         }
-        self.notice.replace(Some(LOADING.into()));
+        self.notice.replace(Some(
+            tr!("Loading trending sounds…", "Đang tải danh sách…").into(),
+        ));
         let tx = self.sender.clone();
         let source = self.source.clone();
         std::thread::spawn(move || {
@@ -73,8 +77,13 @@ impl Model {
             Ok(chart) => *self.chart.borrow_mut() = Ok(chart),
             Err(message) => {
                 if self.chart.borrow().is_ok() {
-                    self.notice
-                        .replace(Some("Cập nhật thất bại · Đang hiện bảng đã tải".into()));
+                    self.notice.replace(Some(
+                        tr!(
+                            "Refresh failed · Showing the last loaded chart",
+                            "Cập nhật thất bại · Đang hiện bảng đã tải"
+                        )
+                        .into(),
+                    ));
                 } else {
                     *self.chart.borrow_mut() = Err(message);
                 }
@@ -89,8 +98,9 @@ impl Model {
         }
         match &*self.chart.borrow() {
             Ok(chart) => format!(
-                "{} bài  ·  {}  ·  {}  ·  {}",
+                "{} {}  ·  {}  ·  {}  ·  {}",
                 chart.entries.len(),
+                tr!("tracks", "bài"),
                 chart.region,
                 chart.date,
                 chart.source
@@ -128,7 +138,7 @@ impl Model {
     pub fn play_link(&self, url: String) {
         self.start(Track {
             url,
-            title: "Link TikTok".into(),
+            title: tr!("TikTok link", "Link TikTok").into(),
             from_chart: false,
         });
     }
@@ -161,10 +171,10 @@ impl Model {
                     let next = index + 1;
                     if self.play_rank(next) {
                         select(next);
-                        return Some("Đang mở bài tiếp theo…".into());
+                        return Some(tr!("Loading next track…", "Đang mở bài tiếp theo…").into());
                     }
                 }
-                Some("Đã phát xong".into())
+                Some(tr!("Playback finished", "Đã phát xong").into())
             }
         }
     }
@@ -244,7 +254,9 @@ mod tests {
         assert!(model.poll_chart());
         assert_eq!(model.rows().len(), 2);
         assert_eq!(model.current_index(), Some(1));
-        assert!(model.heading().contains("Cập nhật thất bại"));
+        assert!(model
+            .heading()
+            .contains(tr!("Refresh failed", "Cập nhật thất bại")));
 
         sender.send(Ok(chart(&["second", "first"]))).unwrap();
         assert!(model.poll_chart());

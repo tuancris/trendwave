@@ -22,14 +22,21 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
       - run: cargo test --locked
-      - name: Windows portable
+      - name: Windows installer and portable
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           cargo build --release --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/trend-wave.exe dist/trend-wave-windows-x64.exe
+          $binary = (Resolve-Path target/x86_64-pc-windows-msvc/release/trend-wave.exe).Path
+          Copy-Item $binary dist/trend-wave-windows-x64.exe
+          $iscc = Join-Path "${env:ProgramFiles(x86)}" 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler not found' }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"$').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$version" "/DAppBinary=$binary" packaging/windows/TrendWave.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: macOS Universal DMG
         if: runner.os == 'macOS'
         run: bash packaging/macos.sh

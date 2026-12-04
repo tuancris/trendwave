@@ -4,6 +4,10 @@
 
 Trình nghe sound TikTok cho Windows và macOS.
 
+## Cài đặt và chọn ngôn ngữ
+
+Trên Windows, mở **bộ cài setup EXE**. Hộp thoại đầu tiên hỏi bằng tiếng Anh và có hai lựa chọn **English** và **Tiếng Việt**. Bộ cài và app dùng ngôn ngữ đã chọn. Có thể đổi lại qua nút **Ngôn ngữ / Language** trong app, kể cả bản portable và macOS.
+
 ## Dùng như thế nào?
 
 1. Mở app. Danh sách **Trend Wave** tự tải từ [TokConnect Hot Sounds](https://tokconnect.com/trends/songs/). Dòng dưới tiêu đề ghi số bài, phạm vi và ngày của bảng.

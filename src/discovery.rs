@@ -1,3 +1,5 @@
+use crate::language::tr;
+
 use scraper::{Html, Selector};
 
 use crate::catalog::{Chart, Entry, Result};
@@ -10,9 +12,19 @@ pub fn fetch() -> Result<Chart> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .and_then(|client| client.get(CHART).send())
-        .map_err(|_| "Không tải được danh sách Trending.")?;
-    let html = String::from_utf8(crate::catalog::read(response, 2 * 1024 * 1024)?)
-        .map_err(|_| "Mã hóa danh sách không hợp lệ.")?;
+        .map_err(|_| {
+            tr!(
+                "Could not load trending sounds.",
+                "Không tải được danh sách Trending."
+            )
+        })?;
+    let html =
+        String::from_utf8(crate::catalog::read(response, 2 * 1024 * 1024)?).map_err(|_| {
+            tr!(
+                "The chart has an invalid text encoding.",
+                "Mã hóa danh sách không hợp lệ."
+            )
+        })?;
     parse(&html)
 }
 
@@ -42,7 +54,7 @@ fn parse(html: &str) -> Result<Chart> {
                     .map(str::to_owned)
             })
         })
-        .unwrap_or_else(|| "không rõ ngày".into());
+        .unwrap_or_else(|| tr!("date unavailable", "không rõ ngày").into());
     let mut entries = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for row in document.select(&rows).take(100) {
@@ -89,7 +101,11 @@ fn parse(html: &str) -> Result<Chart> {
         });
     }
     if entries.is_empty() {
-        return Err("Nguồn Trending không trả danh sách bài.".into());
+        return Err(tr!(
+            "No tracks were found in the chart.",
+            "Nguồn Trending không trả danh sách bài."
+        )
+        .into());
     }
     entries.sort_by_key(|entry| entry.rank);
     Ok(Chart {

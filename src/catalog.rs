@@ -1,3 +1,5 @@
+use crate::language::tr;
+
 use std::{io::Read, path::Path, time::Duration};
 
 use reqwest::blocking::{Client, Response};
@@ -26,14 +28,23 @@ pub struct Entry {
 
 impl Chart {
     pub fn load(path: &Path) -> Result<Self> {
-        let file = std::fs::File::open(path).map_err(|_| "Chưa có chart.json cạnh app.")?;
+        let file = std::fs::File::open(path).map_err(|_| {
+            tr!(
+                "Chart file could not be opened.",
+                "Chưa có chart.json cạnh app."
+            )
+        })?;
         let mut chart: Self = serde_json::from_reader(file.take(256 * 1024))
-            .map_err(|_| "chart.json không hợp lệ.")?;
+            .map_err(|_| tr!("Invalid chart JSON.", "chart.json không hợp lệ."))?;
         if chart.region.trim().is_empty()
             || chart.date.trim().is_empty()
             || chart.source.trim().is_empty()
         {
-            return Err("Bảng xếp hạng cần có nguồn, khu vực và ngày.".into());
+            return Err(tr!(
+                "The chart needs a source, region and date.",
+                "Bảng xếp hạng cần có nguồn, khu vực và ngày."
+            )
+            .into());
         }
         chart.entries.sort_by_key(|entry| entry.rank);
         if chart.entries.len() > 100
@@ -47,7 +58,11 @@ impl Chart {
                     || !Url::parse(&entry.url).is_ok_and(|url| page_allowed(&url))
             })
         {
-            return Err("Hạng hoặc link TikTok trong chart.json không hợp lệ.".into());
+            return Err(tr!(
+                "Invalid chart rank or TikTok link.",
+                "Hạng hoặc link TikTok trong chart.json không hợp lệ."
+            )
+            .into());
         }
         Ok(chart)
     }
@@ -113,9 +128,18 @@ pub(crate) fn read(response: Response, limit: u64) -> Result<Vec<u8>> {
         .map_err(|error| format!("TikTok: {:?}", error.status()))?
         .take(limit + 1)
         .read_to_end(&mut buffer)
-        .map_err(|_| "Lỗi đọc dữ liệu từ TikTok.")?;
+        .map_err(|_| {
+            tr!(
+                "Could not read the network response.",
+                "Lỗi đọc dữ liệu từ TikTok."
+            )
+        })?;
     if buffer.len() as u64 > limit {
-        return Err("Tệp vượt giới hạn bộ đệm.".into());
+        return Err(tr!(
+            "Media exceeds the buffer limit.",
+            "Tệp vượt giới hạn bộ đệm."
+        )
+        .into());
     }
     Ok(buffer)
 }
@@ -180,7 +204,10 @@ pub fn sound_id(raw: &str) -> Option<String> {
 
 fn post_for_sound(id: &str) -> Result<Url> {
     let key = std::env::var("TOKCONNECT_API_KEY").map_err(|_| {
-        "TikTok không trả audio cho trang sound. Cần TOKCONNECT_API_KEY để tự tìm bài đăng."
+        tr!(
+            "No direct sound URL. Set TOKCONNECT_API_KEY to find a matching post.",
+            "TikTok không trả audio cho trang sound. Cần TOKCONNECT_API_KEY để tự tìm bài đăng."
+        )
     })?;
     let response = Client::builder()
         .timeout(Duration::from_secs(15))
@@ -193,22 +220,42 @@ fn post_for_sound(id: &str) -> Result<Url> {
                 .header("X-API-Key", key)
                 .send()
         })
-        .map_err(|_| "Không kết nối được nguồn tra cứu sound.")?;
-    let payload: Value = serde_json::from_slice(&read(response, PAGE_LIMIT)?)
-        .map_err(|_| "Nguồn tra cứu sound trả dữ liệu không hợp lệ.")?;
+        .map_err(|_| {
+            tr!(
+                "Could not connect to the sound lookup service.",
+                "Không kết nối được nguồn tra cứu sound."
+            )
+        })?;
+    let payload: Value = serde_json::from_slice(&read(response, PAGE_LIMIT)?).map_err(|_| {
+        tr!(
+            "The sound lookup service returned invalid data.",
+            "Nguồn tra cứu sound trả dữ liệu không hợp lệ."
+        )
+    })?;
     payload
         .pointer("/data/videos/0/url")
         .and_then(Value::as_str)
         .and_then(|raw| Url::parse(raw).ok())
         .filter(page_allowed)
         .filter(|url| url.path().starts_with("/@") && url.path().contains("/video/"))
-        .ok_or_else(|| "Không tìm được video công khai cho sound này.".into())
+        .ok_or_else(|| {
+            tr!(
+                "No public video was found for this sound.",
+                "Không tìm được video công khai cho sound này."
+            )
+            .into()
+        })
 }
 
 pub fn load_audio(input: &str) -> Result<(Vec<u8>, MediaKind)> {
-    let url = Url::parse(input.trim()).map_err(|_| "Dán link TikTok đầy đủ.")?;
+    let url = Url::parse(input.trim())
+        .map_err(|_| tr!("Enter a complete TikTok link.", "Dán link TikTok đầy đủ."))?;
     if !page_allowed(&url) {
-        return Err("Chỉ hỗ trợ link HTTPS của TikTok.".into());
+        return Err(tr!(
+            "Only HTTPS links from TikTok are supported.",
+            "Chỉ hỗ trợ link HTTPS của TikTok."
+        )
+        .into());
     }
     let requested_sound = sound_id(input.trim());
     match load_page_audio(url, requested_sound.as_deref()) {
@@ -221,16 +268,21 @@ pub fn load_audio(input: &str) -> Result<(Vec<u8>, MediaKind)> {
 }
 
 fn load_page_audio(url: Url, requested_sound: Option<&str>) -> Result<(Vec<u8>, MediaKind)> {
-    let response = client(page_allowed)?
-        .get(url)
-        .send()
-        .map_err(|_| "Không mở được bài đăng TikTok.")?;
+    let response = client(page_allowed)?.get(url).send().map_err(|_| {
+        tr!(
+            "Could not open the TikTok post.",
+            "Không mở được bài đăng TikTok."
+        )
+    })?;
     let referer = response.url().clone();
-    let html =
-        String::from_utf8(read(response, PAGE_LIMIT)?).map_err(|_| "Trang TikTok không hợp lệ.")?;
+    let html = String::from_utf8(read(response, PAGE_LIMIT)?)
+        .map_err(|_| tr!("Invalid TikTok page.", "Trang TikTok không hợp lệ."))?;
     let data = metadata(&html)
         .or_else(|| fetch_page_with_system_curl(&referer))
-        .ok_or("TikTok không trả metadata công khai cho link này.")?;
+        .ok_or(tr!(
+            "TikTok returned no public metadata for this link.",
+            "TikTok không trả metadata công khai cho link này."
+        ))?;
     let client = client(media_allowed)?;
     let item = "/__DEFAULT_SCOPE__/webapp.video-detail/itemInfo/itemStruct";
     let photo = "/__DEFAULT_SCOPE__/webapp.photo-detail/itemInfo/itemStruct";
@@ -270,7 +322,11 @@ fn load_page_audio(url: Url, requested_sound: Option<&str>) -> Result<(Vec<u8>, 
             }
         }
     }
-    Err("TikTok không cung cấp nguồn phát khả dụng cho link này.".into())
+    Err(tr!(
+        "No playable audio is available for this link.",
+        "TikTok không cung cấp nguồn phát khả dụng cho link này."
+    )
+    .into())
 }
 
 #[cfg(test)]
