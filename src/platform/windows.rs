@@ -3,7 +3,12 @@ use crate::language::tr;
 #[path = "windows_art.rs"]
 mod art;
 
-use std::{cell::RefCell, collections::BTreeMap, ffi::c_void, mem, ptr};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    ffi::c_void,
+    mem, ptr,
+};
 
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -17,10 +22,12 @@ use windows_sys::Win32::{
     },
     UI::{
         Controls::{
-            DRAWITEMSTRUCT, EM_LIMITTEXT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
+            InitCommonControlsEx, DRAWITEMSTRUCT, EM_LIMITTEXT, ICC_BAR_CLASSES,
+            INITCOMMONCONTROLSEX, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
+            TBM_SETPOS, TBM_SETRANGEMAX, TBS_NOTICKS, TB_ENDTRACK, TB_THUMBTRACK,
         },
         HiDpi::{GetDpiForSystem, GetDpiForWindow},
-        Input::KeyboardAndMouse::EnableWindow,
+        Input::KeyboardAndMouse::{EnableWindow, SetFocus},
         Shell::{
             Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
         },
@@ -39,7 +46,6 @@ const PLAY: usize = 1;
 const TOGGLE: usize = 2;
 const CHART: usize = 3;
 const PLAY_CHART: usize = 4;
-const REFRESH: usize = 5;
 const PREVIOUS: usize = 6;
 const NEXT: usize = 7;
 const RETRY: usize = 8;
@@ -50,9 +56,14 @@ const PLAYLIST: usize = 12;
 const FOLDER: usize = 13;
 const MIX: usize = 14;
 const TRAY: usize = 15;
-const TRENDING: usize = 16;
 const MORE: usize = 17;
 const UPDATE: usize = 18;
+const TRENDING: usize = 19;
+const REGION: usize = 20;
+const MUTE: usize = 21;
+const QUEUE_TRACK: usize = 22;
+const SHOW_QUEUE: usize = 23;
+const TRACKBAR_POSITION: u32 = WM_USER;
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const TOOLBAR: u32 = 0x001B1C1B;
 const ACCENT: u32 = 0x008FE7C2;
@@ -173,7 +184,6 @@ struct Window {
     play: HWND,
     toggle: HWND,
     chart_play: HWND,
-    refresh: HWND,
     update_button: HWND,
     updates: crate::updates::Checker,
     previous: HWND,
@@ -181,6 +191,16 @@ struct Window {
     language: HWND,
     favorites: HWND,
     trending: HWND,
+    region: HWND,
+    volume: HWND,
+    seek: HWND,
+    clock: HWND,
+    mute: HWND,
+    enqueue: HWND,
+    queue: HWND,
+    dragging_seek: Cell<bool>,
+    displayed_queue: Cell<usize>,
+    last_clock: Cell<(Option<u64>, Option<u64>)>,
     more: HWND,
     save: HWND,
     playlist_input: HWND,
@@ -200,6 +220,11 @@ fn wide(text: &str) -> Vec<u16> {
 
 pub fn run() {
     unsafe {
+        let controls = INITCOMMONCONTROLSEX {
+            dwSize: mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_BAR_CLASSES,
+        };
+        InitCommonControlsEx(&controls);
         let instance = GetModuleHandleW(ptr::null());
         let class = wide("TrendWaveWindow");
         let mut wc: WNDCLASSW = mem::zeroed();
@@ -318,7 +343,7 @@ unsafe fn create(hwnd: HWND) -> Window {
     let window = Window {
         hero,
         heading: control(hwnd, "STATIC", &model.heading(), 0, 0),
-        section: control(hwnd, "STATIC", model.view_title(), 0, 0),
+        section: control(hwnd, "STATIC", &model.view_title(), 0, 0),
         status: control(
             hwnd,
             "STATIC",
@@ -350,14 +375,35 @@ unsafe fn create(hwnd: HWND) -> Window {
         ),
         chart,
         chart_play,
-        refresh: button(hwnd, tr!("Refresh", "Làm mới"), REFRESH),
         update_button: button(hwnd, crate::updates::button_label(), UPDATE),
         updates: crate::updates::Checker::new(),
         previous: button(hwnd, tr!("Previous", "Bài trước"), PREVIOUS),
         next: button(hwnd, tr!("Next", "Bài sau"), NEXT),
         language: button(hwnd, tr!("Language", "Ngôn ngữ"), LANGUAGE),
         favorites: button(hwnd, tr!("Favorites", "Yêu thích"), FAVORITES),
-        trending: button(hwnd, tr!("Trending sounds", "Sound thịnh hành"), TRENDING),
+        trending: button(hwnd, tr!("Trending", "Thịnh hành"), TRENDING),
+        region: button(hwnd, model.region().title(), REGION),
+        volume: control(
+            hwnd,
+            "msctls_trackbar32",
+            tr!("Volume", "Âm lượng"),
+            0,
+            WS_TABSTOP | TBS_NOTICKS,
+        ),
+        seek: control(
+            hwnd,
+            "msctls_trackbar32",
+            tr!("Seek", "Tua"),
+            0,
+            WS_TABSTOP | TBS_NOTICKS,
+        ),
+        clock: control(hwnd, "STATIC", "–:––", 0, 0),
+        mute: button(hwnd, tr!("Mute", "Tắt tiếng"), MUTE),
+        enqueue: button(hwnd, tr!("Queue track", "Thêm vào hàng đợi"), QUEUE_TRACK),
+        queue: button(hwnd, tr!("Queue", "Hàng đợi"), SHOW_QUEUE),
+        dragging_seek: Cell::new(false),
+        displayed_queue: Cell::new(usize::MAX),
+        last_clock: Cell::new((None, None)),
         more: button(hwnd, tr!("More", "Thêm"), MORE),
         save: button(hwnd, tr!("Save audio…", "Lưu audio…"), SAVE),
         playlist_input: control(
@@ -376,13 +422,16 @@ unsafe fn create(hwnd: HWND) -> Window {
     let name = wide(tr!("Playlist name (optional)", "Tên playlist (tùy chọn)"));
     SendMessageW(window.playlist_input, 0x1501, 1, name.as_ptr() as LPARAM);
     SendMessageW(window.playlist_input, EM_LIMITTEXT, 80, 0);
+    SendMessageW(window.volume, TBM_SETRANGEMAX, 1, 100);
+    update_volume(&window);
+    EnableWindow(window.seek, 0);
     apply_fonts(hwnd, &window, Dpi::for_window(hwnd));
     refresh_chart(&window);
     window
 }
 
 unsafe fn refresh_chart(window: &Window) {
-    SetWindowTextW(window.section, wide(window.model.view_title()).as_ptr());
+    SetWindowTextW(window.section, wide(&window.model.view_title()).as_ptr());
     SetWindowTextW(window.heading, wide(&window.model.heading()).as_ptr());
     let rows = window.model.rows();
     SendMessageW(window.chart, LB_RESETCONTENT, 0, 0);
@@ -398,6 +447,16 @@ unsafe fn refresh_chart(window: &Window) {
         );
     }
     EnableWindow(window.chart_play, i32::from(!rows.is_empty()));
+    EnableWindow(window.enqueue, i32::from(!rows.is_empty()));
+    ShowWindow(
+        window.region,
+        if window.model.is_trending() {
+            SW_SHOW
+        } else {
+            SW_HIDE
+        },
+    );
+    SetWindowTextW(window.region, wide(window.model.region().title()).as_ptr());
 }
 
 unsafe fn resize(window: &Window, width: i32, height: i32, dpi: Dpi) {
@@ -419,12 +478,11 @@ unsafe fn resize(window: &Window, width: i32, height: i32, dpi: Dpi) {
     let card_width = (width - 2 * margin - 28) / 3;
     place(window.hero, margin, 16, 240, 36, 1);
     place(window.language, width - 120, 18, 94, 32, 1);
-    place(window.refresh, width - 224, 18, 94, 32, 1);
-    place(window.update_button, width - 328, 18, 94, 32, 1);
-    place(window.trending, margin, 67, card_width, 142, 1);
+    place(window.update_button, width - 224, 18, 94, 32, 1);
+    place(window.favorites, margin, 67, card_width, 142, 1);
     place(
-        window.favorites,
-        margin + card_width + 14,
+        window.trending,
+        margin + 2 * (card_width + 14),
         67,
         card_width,
         142,
@@ -432,7 +490,7 @@ unsafe fn resize(window: &Window, width: i32, height: i32, dpi: Dpi) {
     );
     place(
         window.playlist,
-        margin + (card_width + 14) * 2,
+        margin + card_width + 14,
         67,
         card_width,
         142,
@@ -459,15 +517,22 @@ unsafe fn resize(window: &Window, width: i32, height: i32, dpi: Dpi) {
         32,
         1,
     );
-    place(window.previous, middle - 145, band + 12, 71, 36, 1);
-    place(window.toggle, middle - 64, band + 12, 128, 36, 1);
-    place(window.next, middle + 74, band + 12, 71, 36, 1);
-    place(window.save, width - 226, band + 12, 118, 36, 1);
-    place(window.more, width - 99, band + 12, 60, 36, 1);
-    place(window.input_label, margin + 13, band + 62, 164, 24, 1);
-    place(window.input, margin + 178, band + 58, width - 452, 34, 1);
-    place(window.play, width - 238, band + 57, 95, 36, 1);
-    place(window.mix, width - 133, band + 57, 94, 36, 1);
+    place(window.previous, middle - 130, band + 9, 68, 28, 1);
+    place(window.toggle, middle - 56, band + 9, 85, 28, 1);
+    place(window.next, middle + 35, band + 9, 68, 28, 1);
+    place(window.seek, middle - 127, band + 39, 173, 20, 1);
+    place(window.clock, middle + 52, band + 39, 80, 18, 1);
+    place(window.mute, width - 226, band + 9, 68, 28, 1);
+    place(window.volume, width - 154, band + 12, 115, 24, 1);
+    place(window.save, width - 226, band + 39, 118, 25, 1);
+    place(window.more, width - 99, band + 39, 60, 25, 1);
+    place(window.region, width - 265, 270, 89, 29, 1);
+    place(window.enqueue, width - 420, 270, 145, 29, 1);
+    place(window.queue, width - 325, 18, 94, 32, 1);
+    place(window.input_label, margin + 13, band + 83, 164, 24, 1);
+    place(window.input, margin + 178, band + 77, width - 452, 34, 1);
+    place(window.play, width - 238, band + 77, 95, 36, 1);
+    place(window.mix, width - 133, band + 77, 94, 36, 1);
     place(window.chart_play, width - 168, 270, 142, 29, 1);
 }
 
@@ -585,6 +650,135 @@ unsafe fn popup(window: HWND, x: i32, y: i32, labels: &[&str]) -> usize {
     );
     DestroyMenu(menu);
     command as usize
+}
+
+unsafe fn update_volume(window: &Window) {
+    let volume = window.model.volume();
+    SendMessageW(window.volume, TBM_SETPOS, 1, volume as LPARAM);
+    let label = if volume == 0 {
+        tr!("Unmute", "Bật tiếng")
+    } else {
+        tr!("Mute", "Tắt tiếng")
+    };
+    SetWindowTextW(window.mute, wide(label).as_ptr());
+    InvalidateRect(window.mute, ptr::null(), 0);
+}
+
+struct TextPrompt<'a> {
+    description: &'a str,
+    value: String,
+    edit: HWND,
+}
+
+unsafe extern "system" fn text_prompt_procedure(
+    hwnd: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+) -> isize {
+    let user_data = (mem::size_of::<isize>() * 2) as i32;
+    match message {
+        WM_INITDIALOG => {
+            SetWindowLongPtrW(hwnd, user_data, l);
+            let state = &mut *(l as *mut TextPrompt<'_>);
+            let mut bounds = RECT::default();
+            GetClientRect(hwnd, &mut bounds);
+            let margin = 12;
+            let width = bounds.right - 2 * margin;
+            let heading = control(hwnd, "STATIC", state.description, 0, 0);
+            MoveWindow(heading, margin, 10, width, 34, 1);
+            state.edit = control(
+                hwnd,
+                "EDIT",
+                &state.value,
+                0,
+                WS_BORDER
+                    | WS_TABSTOP
+                    | WS_VSCROLL
+                    | ES_MULTILINE as u32
+                    | ES_AUTOVSCROLL as u32
+                    | ES_WANTRETURN as u32,
+            );
+            MoveWindow(state.edit, margin, 51, width, bounds.bottom - 101, 1);
+            SendMessageW(state.edit, EM_LIMITTEXT, 65536, 0);
+            for (id, title, style, x) in [
+                (
+                    IDOK,
+                    tr!("Continue", "Tiếp tục"),
+                    BS_DEFPUSHBUTTON,
+                    bounds.right - 190,
+                ),
+                (
+                    IDCANCEL,
+                    tr!("Cancel", "Hủy"),
+                    BS_PUSHBUTTON,
+                    bounds.right - 100,
+                ),
+            ] {
+                let button = control(
+                    hwnd,
+                    "BUTTON",
+                    title,
+                    id as usize,
+                    WS_TABSTOP | style as u32,
+                );
+                MoveWindow(button, x, bounds.bottom - 39, 83, 26, 1);
+            }
+            SetFocus(state.edit);
+            0
+        }
+        WM_COMMAND if matches!(w as i32 & 0xffff, IDOK | IDCANCEL) => {
+            let answer = w as i32 & 0xffff;
+            if answer == IDOK {
+                let state = &mut *(GetWindowLongPtrW(hwnd, user_data) as *mut TextPrompt<'_>);
+                state.value = text_value(state.edit, 65536);
+            }
+            EndDialog(hwnd, answer as isize);
+            1
+        }
+        WM_CLOSE => {
+            EndDialog(hwnd, IDCANCEL as isize);
+            1
+        }
+        _ => 0,
+    }
+}
+
+unsafe fn multiline_prompt(
+    parent: HWND,
+    title: &str,
+    description: &str,
+    initial: &str,
+) -> Option<String> {
+    // Standard DLGTEMPLATE header followed by no menu/class overrides and the UTF-16 title.
+    let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME as u32 | DS_CENTER as u32;
+    let mut template = vec![
+        style as u16,
+        (style >> 16) as u16,
+        0,
+        0,
+        0,
+        0,
+        0,
+        305,
+        175,
+        0,
+        0,
+    ];
+    template.extend(wide(title));
+    let mut state = TextPrompt {
+        description,
+        value: initial.into(),
+        edit: ptr::null_mut(),
+    };
+    let result = DialogBoxIndirectParamW(
+        GetModuleHandleW(ptr::null()),
+        template.as_ptr().cast(),
+        parent,
+        Some(text_prompt_procedure),
+        &mut state as *mut TextPrompt<'_> as LPARAM,
+    );
+    (result == IDOK as isize).then_some(state.value)
 }
 
 unsafe fn save_choice(window: HWND, button: HWND) -> Option<(SourceMode, Quality)> {
@@ -759,18 +953,16 @@ unsafe extern "system" fn handle_message(
             let frame = item.rcItem;
             let pressed = item.itemState & ODS_SELECTED != 0;
             let disabled = item.itemState & ODS_DISABLED != 0;
-            let card = matches!(w, TRENDING | FAVORITES | PLAYLIST);
+            let card = matches!(w, FAVORITES | PLAYLIST | TRENDING);
             let old_font = SelectObject(
                 item.hDC,
                 fonts(dpi)[if card { CARD_FONT } else { LABEL_FONT }],
             );
             if card {
-                let art_index = if w == TRENDING {
-                    0
-                } else if w == FAVORITES {
-                    1
-                } else {
-                    2
+                let art_index = match w {
+                    FAVORITES => 1,
+                    PLAYLIST => 2,
+                    _ => 0,
                 };
                 BACKGROUND_BRUSH.with(|brush| FillRect(item.hDC, &frame, *brush));
                 art::draw(item.hDC, frame, art_index, pressed, dpi);
@@ -781,7 +973,10 @@ unsafe extern "system" fn handle_message(
             } else {
                 let primary =
                     w == TOGGLE || (w == UPDATE && text_value(item.hwndItem, 100).starts_with('↓'));
-                let in_player = matches!(w, PLAY | MIX | TOGGLE | PREVIOUS | NEXT | SAVE | MORE);
+                let in_player = matches!(
+                    w,
+                    PLAY | MIX | TOGGLE | PREVIOUS | NEXT | SAVE | MORE | MUTE
+                );
                 if in_player {
                     TOOLBAR_BRUSH.with(|brush| FillRect(item.hDC, &frame, *brush));
                 } else {
@@ -923,7 +1118,7 @@ unsafe extern "system" fn handle_message(
             SetTimer(hwnd, 1, 160, None);
             0
         }
-        WM_SIZE | WM_TIMER | WM_COMMAND => {
+        WM_SIZE | WM_TIMER | WM_COMMAND | WM_HSCROLL => {
             STATE.with(|state| {
                 let state = state.borrow();
                 let Some(window) = state.as_ref() else {
@@ -939,6 +1134,24 @@ unsafe extern "system" fn handle_message(
                         );
                         InvalidateRect(hwnd, ptr::null(), 1);
                     }
+                    WM_SIZE => window.model.window_hidden(),
+                    WM_HSCROLL => {
+                        let slider = l as HWND;
+                        if slider == window.volume {
+                            let percent = SendMessageW(slider, TRACKBAR_POSITION, 0, 0) as u8;
+                            window.model.set_volume(percent);
+                            if w as u32 & 0xffff == TB_ENDTRACK {
+                                update_volume(window);
+                            }
+                        } else if slider == window.seek {
+                            let dragging = w as u32 & 0xffff == TB_THUMBTRACK;
+                            window.dragging_seek.set(dragging);
+                            if !dragging {
+                                let position = SendMessageW(slider, TRACKBAR_POSITION, 0, 0);
+                                window.model.audio.seek(position.max(0) as u64);
+                            }
+                        }
+                    }
                     WM_TIMER => {
                         if let Some(notice) = window.updates.poll() {
                             SetWindowTextW(window.update_button, wide(&notice.label).as_ptr());
@@ -947,6 +1160,7 @@ unsafe extern "system" fn handle_message(
                                 SetWindowTextW(window.status, wide(&status).as_ptr());
                             }
                         }
+                        window.model.poll_sleep_timer();
                         let mut media = window.media.borrow_mut();
                         while let Some(action) = media.next() {
                             use media_controls::Action::*;
@@ -979,16 +1193,87 @@ unsafe extern "system" fn handle_message(
                                 SetWindowTextW(window.toggle, wide(label).as_ptr());
                             }
                         }
+                        let position = window.model.now_playing().map(|(_, position, _)| position);
+                        let duration = window.model.audio.duration();
+                        let clock = (position.map(|ms| ms / 1000), duration);
+                        if window.last_clock.replace(clock) != clock {
+                            SetWindowTextW(
+                                window.clock,
+                                wide(&crate::model::playback_time(position, duration)).as_ptr(),
+                            );
+                            EnableWindow(window.seek, i32::from(duration.is_some()));
+                            SendMessageW(
+                                window.seek,
+                                TBM_SETRANGEMAX,
+                                1,
+                                duration.unwrap_or(1) as LPARAM,
+                            );
+                        }
+                        if !window.dragging_seek.get() {
+                            SendMessageW(
+                                window.seek,
+                                TBM_SETPOS,
+                                1,
+                                position.unwrap_or(0) as LPARAM,
+                            );
+                        }
                         drop(media);
+                        if let Some(result) = window.model.poll_album() {
+                            let message = match result {
+                                Ok(batch) if !batch.tracks.is_empty() => {
+                                    let prompt = format!(
+                                        "{} {} · {} {}. {}",
+                                        batch.tracks.len(),
+                                        tr!("ready", "bài phát được"),
+                                        batch.skipped,
+                                        tr!("skipped", "bài bỏ qua"),
+                                        tr!(
+                                            "Edit a title or delete its line.",
+                                            "Sửa tên bài hoặc xóa dòng để bỏ bài."
+                                        )
+                                    );
+                                    let initial = batch.review_text().replace('\n', "\r\n");
+                                    if let Some(review) = multiline_prompt(
+                                        hwnd,
+                                        tr!("Review album", "Xem lại album"),
+                                        &prompt,
+                                        &initial,
+                                    ) {
+                                        batch.save_review(&review)
+                                    } else {
+                                        tr!("Import canceled.", "Đã hủy nhập album.").into()
+                                    }
+                                }
+                                Ok(_) => tr!(
+                                    "No playable tracks found.",
+                                    "Không tìm được bài phát được."
+                                )
+                                .into(),
+                                Err(error) => error,
+                            };
+                            window.model.reload_library();
+                            refresh_chart(window);
+                            SetWindowTextW(window.status, wide(&message).as_ptr());
+                        }
+                        let count = window.model.queue_len();
+                        if window.displayed_queue.replace(count) != count {
+                            let label = tr!("Queue", "Hàng đợi");
+                            let label = if count == 0 {
+                                label.into()
+                            } else {
+                                format!("{label} · {count}")
+                            };
+                            SetWindowTextW(window.queue, wide(&label).as_ptr());
+                            InvalidateRect(window.queue, ptr::null(), 0);
+                        }
                         if let Some((status, changed)) = window.model.poll_library() {
                             SetWindowTextW(window.status, wide(&status).as_ptr());
                             if changed {
                                 refresh_chart(window);
                             }
                         }
-                        if window.model.poll_chart() {
+                        if window.model.poll_trending() {
                             refresh_chart(window);
-                            EnableWindow(window.refresh, 1);
                         }
                         while let Some(event) = window.model.next_status(|index| {
                             SendMessageW(window.chart, LB_SETCURSEL, index, 0);
@@ -1010,16 +1295,17 @@ unsafe extern "system" fn handle_message(
                                 window.model.play_link(input);
                             }
                         }
-                        TRENDING => {
-                            window.model.show_trending();
-                            refresh_chart(window);
-                        }
                         UPDATE => {
                             SetWindowTextW(window.status, wide(window.updates.click()).as_ptr());
                         }
                         MORE => {
                             let mut frame = mem::zeroed();
                             GetWindowRect(window.more, &mut frame);
+                            let pause = if window.model.pause_when_hidden() {
+                                tr!("Keep playing when minimized", "Phát tiếp khi thu nhỏ")
+                            } else {
+                                tr!("Pause when minimized", "Tạm dừng khi thu nhỏ")
+                            };
                             let action = match popup(
                                 hwnd,
                                 frame.left,
@@ -1028,15 +1314,130 @@ unsafe extern "system" fn handle_message(
                                     tr!("Retry audio", "Thử lại"),
                                     tr!("Open saved files", "Mở thư mục lưu"),
                                     tr!("Send to tray", "Thu vào khay"),
+                                    tr!("Queue pasted link", "Xếp link vào hàng đợi"),
+                                    tr!("Import album…", "Nhập album…"),
+                                    pause,
+                                    tr!("Sleep timer…", "Hẹn giờ…"),
                                 ],
                             ) {
                                 1 => RETRY,
                                 2 => FOLDER,
                                 3 => TRAY,
+                                4 => {
+                                    if window.model.enqueue_link(text_value(window.input, 2048)) {
+                                        SetWindowTextW(
+                                            window.status,
+                                            wide(tr!("Queued.", "Đã thêm vào hàng đợi.")).as_ptr(),
+                                        );
+                                    }
+                                    0
+                                }
+                                5 => {
+                                    let name = text_value(window.playlist_input, 80);
+                                    if name.trim().is_empty() {
+                                        SetWindowTextW(
+                                            window.status,
+                                            wide(tr!(
+                                                "Enter an album name first.",
+                                                "Nhập tên album trước."
+                                            ))
+                                            .as_ptr(),
+                                        );
+                                    } else if let Some(links) = multiline_prompt(
+                                        hwnd,
+                                        tr!("Import album", "Nhập album"),
+                                        tr!(
+                                            "Paste up to 25 TikTok links, one per line.",
+                                            "Dán tối đa 25 link TikTok, mỗi dòng một link."
+                                        ),
+                                        "",
+                                    ) {
+                                        SetWindowTextW(
+                                            window.status,
+                                            wide(window.model.prepare_album(&name, &links))
+                                                .as_ptr(),
+                                        );
+                                    }
+                                    0
+                                }
+                                6 => {
+                                    window.model.toggle_pause_when_hidden();
+                                    0
+                                }
+                                7 => {
+                                    if let Some(index) = popup(
+                                        hwnd,
+                                        frame.left,
+                                        frame.bottom,
+                                        &[
+                                            tr!("15 min", "15 phút"),
+                                            tr!("30 min", "30 phút"),
+                                            tr!("60 min", "60 phút"),
+                                            tr!("Turn off", "Tắt hẹn giờ"),
+                                        ],
+                                    )
+                                    .checked_sub(1)
+                                    {
+                                        window.model.sleep_after([15, 30, 60, 0][index]);
+                                    }
+                                    0
+                                }
                                 _ => 0,
                             };
                             if action != 0 {
                                 PostMessageW(hwnd, WM_COMMAND, action, 0);
+                            }
+                        }
+                        MUTE => {
+                            window.model.toggle_mute();
+                            update_volume(window);
+                        }
+                        QUEUE_TRACK => {
+                            let index = SendMessageW(window.chart, LB_GETCURSEL, 0, 0);
+                            if usize::try_from(index).is_ok_and(|index| window.model.enqueue(index))
+                            {
+                                SetWindowTextW(
+                                    window.status,
+                                    wide(tr!("Queued.", "Đã thêm vào hàng đợi.")).as_ptr(),
+                                );
+                            }
+                        }
+                        SHOW_QUEUE => {
+                            let mut frame = RECT::default();
+                            GetWindowRect(window.queue, &mut frame);
+                            let titles = window.model.queue_titles();
+                            let mut labels: Vec<&str> = titles.iter().map(String::as_str).collect();
+                            labels.push(if titles.is_empty() {
+                                tr!("Queue is empty", "Hàng đợi trống")
+                            } else {
+                                tr!("Clear queue", "Xóa hàng đợi")
+                            });
+                            if let Some(index) =
+                                popup(hwnd, frame.left, frame.bottom, &labels).checked_sub(1)
+                            {
+                                if index < titles.len() {
+                                    window.model.play_queue_item(index);
+                                } else {
+                                    window.model.clear_queue();
+                                }
+                            }
+                        }
+                        TRENDING => {
+                            window.model.show_trending(window.model.region());
+                            refresh_chart(window);
+                        }
+                        REGION => {
+                            use crate::discovery::Region;
+                            let mut frame = mem::zeroed();
+                            GetWindowRect(window.region, &mut frame);
+                            let regions = [Region::Global, Region::Vietnam];
+                            let labels = regions.map(Region::title);
+                            if let Some(region) = popup(hwnd, frame.left, frame.bottom, &labels)
+                                .checked_sub(1)
+                                .and_then(|index| regions.get(index))
+                            {
+                                window.model.show_trending(*region);
+                                refresh_chart(window);
                             }
                         }
                         FAVORITES => {
@@ -1083,6 +1484,7 @@ unsafe extern "system" fn handle_message(
                             }
                         }
                         TRAY => {
+                            window.model.window_hidden();
                             if notify_icon(hwnd, true) {
                                 ShowWindow(hwnd, SW_HIDE);
                             }
@@ -1116,15 +1518,6 @@ unsafe extern "system" fn handle_message(
                                 }
                             }
                         }
-                        REFRESH => {
-                            if window.model.refresh() {
-                                EnableWindow(window.refresh, 0);
-                                SetWindowTextW(
-                                    window.heading,
-                                    wide(&window.model.heading()).as_ptr(),
-                                );
-                            }
-                        }
                         PREVIOUS | NEXT => {
                             let index = SendMessageW(window.chart, LB_GETCURSEL, 0, 0);
                             let offset = if w & 0xffff == PREVIOUS { -1 } else { 1 };
@@ -1132,6 +1525,15 @@ unsafe extern "system" fn handle_message(
                                 window.model.step(usize::try_from(index).ok(), offset)
                             {
                                 SendMessageW(window.chart, LB_SETCURSEL, next, 0);
+                            }
+                        }
+                        CHART if (w >> 16) == LBN_SELCHANGE as usize => {
+                            let index = SendMessageW(window.chart, LB_GETCURSEL, 0, 0);
+                            if let Some(detail) = usize::try_from(index)
+                                .ok()
+                                .and_then(|index| window.model.preview_detail(index))
+                            {
+                                SetWindowTextW(window.status, wide(&detail).as_ptr());
                             }
                         }
                         PLAY_CHART | CHART

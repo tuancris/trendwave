@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    io::{Cursor, Read},
+    fs::File,
     path::PathBuf,
     sync::{
         mpsc::{self, Receiver, Sender},
@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use rodio::{Decoder, DeviceSinkBuilder, Player};
+use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
 
 use crate::{
     catalog::{self, MediaKind, SourceMode},
@@ -19,12 +19,15 @@ use crate::{
 
 pub enum Input {
     Online(String, SourceMode),
+    Preview(Box<crate::discovery::Preview>),
     Local(PathBuf),
 }
 
 enum Command {
     Play(usize, Input, u64),
     Toggle(Option<bool>),
+    Volume(u8),
+    Seek(u64),
 }
 
 pub enum Event {
@@ -38,6 +41,7 @@ struct Playback {
     position_ms: u64,
     playing: bool,
     ready: bool,
+    duration_ms: Option<u64>,
 }
 
 pub struct Audio {
@@ -73,6 +77,25 @@ impl Audio {
         (state.id == self.current.get()).then_some((state.position_ms, state.playing, state.ready))
     }
 
+    pub fn duration(&self) -> Option<u64> {
+        let state = self.position.lock().ok()?;
+        (state.id == self.current.get())
+            .then_some(state.duration_ms)
+            .flatten()
+    }
+
+    pub fn set_volume(&self, percent: u8) {
+        let _ = self.commands.send(Command::Volume(percent.min(100)));
+    }
+
+    pub fn seek(&self, milliseconds: u64) {
+        if let Some(duration) = self.duration() {
+            let _ = self
+                .commands
+                .send(Command::Seek(milliseconds.min(duration)));
+        }
+    }
+
     pub fn next_event(&self) -> Option<Event> {
         while let Ok((id, event)) = self.events.try_recv() {
             if id == self.current.get() {
@@ -91,31 +114,42 @@ impl Audio {
     }
 }
 
-fn fetch(input: Input) -> catalog::Result<(Vec<u8>, MediaKind)> {
+enum ReadyAudio {
+    File(File, MediaKind),
+}
+
+fn fetch(input: Input) -> catalog::Result<ReadyAudio> {
     match input {
-        Input::Online(url, mode) => {
-            catalog::load_media(&url, mode).map(|media| (media.bytes, media.kind))
+        Input::Preview(preview) => {
+            catalog::load_preview(&preview).map(|media| ReadyAudio::File(media.file, media.kind))
         }
-        Input::Local(path) => {
-            const LIMIT: u64 = 96 * 1024 * 1024;
-            let mut bytes = Vec::new();
-            let file = std::fs::File::open(path).map_err(|_| {
+        Input::Online(url, mode) => {
+            catalog::load_media(&url, mode).map(|media| ReadyAudio::File(media.file, media.kind))
+        }
+        Input::Local(path) => File::open(path)
+            .map(|file| ReadyAudio::File(file, MediaKind::Offline))
+            .map_err(|_| {
                 tr!(
                     "Saved audio could not be opened.",
                     "Không đọc được bài đã lưu."
                 )
-            })?;
-            file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|_| {
-                tr!(
-                    "Saved audio could not be read.",
-                    "Không đọc được bài đã lưu."
-                )
-            })?;
-            if bytes.len() as u64 > LIMIT {
-                return Err(tr!("Saved audio is too large.", "Tệp đã lưu quá lớn.").into());
-            }
-            Ok((bytes, MediaKind::Offline))
+                .into()
+            }),
+    }
+}
+
+impl ReadyAudio {
+    fn enqueue(
+        self,
+        player: &Player,
+    ) -> Result<(MediaKind, Option<u64>), rodio::decoder::DecoderError> {
+        fn append(player: &Player, source: impl Source + Send + 'static) -> Option<u64> {
+            let duration = source.total_duration().map(|time| time.as_millis() as u64);
+            player.append(source);
+            duration
         }
+        let Self::File(file, kind) = self;
+        Ok((kind, append(player, Decoder::try_from(file)?)))
     }
 }
 
@@ -125,31 +159,52 @@ fn worker(
     position: Arc<Mutex<Playback>>,
 ) {
     let mut active = None;
-    let (results, loaded) = mpsc::channel::<(usize, u64, catalog::Result<(Vec<u8>, MediaKind)>)>();
+    let mut volume = 100;
+    let mut should_play = true;
+    let (results, loaded) = mpsc::channel::<(usize, u64, bool, catalog::Result<ReadyAudio>)>();
     let mut generation = 0;
-    let mut downloading = false;
+    const MAX_DOWNLOADS: usize = 2;
+    let mut downloading = 0;
     let mut pending = None;
     loop {
-        match incoming.recv_timeout(Duration::from_millis(100)) {
+        let command = if active.is_none() && downloading == 0 && pending.is_none() {
+            incoming
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        } else {
+            incoming.recv_timeout(Duration::from_millis(100))
+        };
+        match command {
             Ok(Command::Play(id, input, resume_ms)) => {
                 generation = id;
-                active = None;
+                should_play = true;
+                if let Some((_, player, _)) = active.take() {
+                    let player: Player = player;
+                    player.stop();
+                }
                 *position.lock().unwrap() = Playback {
                     id,
                     position_ms: resume_ms,
                     playing: false,
                     ready: false,
+                    duration_ms: None,
                 };
-                pending = Some((id, input, resume_ms));
+                pending = None;
+                if matches!(input, Input::Local(_)) {
+                    let _ = results.send((id, resume_ms, false, fetch(input)));
+                } else {
+                    pending = Some((id, input, resume_ms));
+                }
                 let _ = events.send((
                     id,
                     Event::Status(tr!("Loading audio…", "Đang mở âm thanh…").into()),
                 ));
             }
             Ok(Command::Toggle(requested)) => {
-                if let Some((_, player)) = active.as_ref() {
+                should_play = requested.unwrap_or(!should_play);
+                if let Some((_, player, _)) = active.as_ref() {
                     let player: &Player = player;
-                    let message = if requested.unwrap_or_else(|| player.is_paused()) {
+                    let message = if should_play {
                         player.play();
                         tr!("Playing", "Đang phát")
                     } else {
@@ -159,21 +214,40 @@ fn worker(
                     let _ = events.send((generation, Event::Status(message.into())));
                 }
             }
+            Ok(Command::Volume(percent)) => {
+                volume = percent;
+                if let Some((_, player, _)) = active.as_ref() {
+                    player.set_volume(f32::from(volume) / 100.0);
+                }
+            }
+            Ok(Command::Seek(milliseconds)) => {
+                if let Some((_, player, _)) = active.as_ref() {
+                    if player
+                        .try_seek(Duration::from_millis(milliseconds))
+                        .is_err()
+                    {
+                        let _ = events.send((
+                            generation,
+                            Event::Status(
+                                tr!(
+                                    "Seeking is unavailable for this audio.",
+                                    "Nguồn âm thanh này không hỗ trợ tua."
+                                )
+                                .into(),
+                            ),
+                        ));
+                    }
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        while let Ok((id, resume, result)) = loaded.try_recv() {
-            downloading = false;
+        while let Ok((id, resume, online, result)) = loaded.try_recv() {
+            downloading -= usize::from(online);
             if id != generation {
                 continue;
             }
-            match result.and_then(|(bytes, kind)| {
-                let source = Decoder::try_from(Cursor::new(bytes)).map_err(|_| {
-                    tr!(
-                        "This audio format is unsupported.",
-                        "Định dạng nguồn phát chưa được hỗ trợ."
-                    )
-                })?;
+            match result.and_then(|audio| {
                 let output = DeviceSinkBuilder::open_default_sink().map_err(|_| {
                     tr!(
                         "Could not open the audio device.",
@@ -181,11 +255,20 @@ fn worker(
                     )
                 })?;
                 let player = Player::connect_new(output.mixer());
-                player.append(source);
+                player.set_volume(f32::from(volume) / 100.0);
+                let (kind, duration) = audio.enqueue(&player).map_err(|_| {
+                    tr!(
+                        "This audio format is unsupported.",
+                        "Định dạng nguồn phát chưa được hỗ trợ."
+                    )
+                })?;
                 if resume > 0 {
                     let _ = player.try_seek(Duration::from_millis(resume));
                 }
-                Ok(((output, player), kind))
+                if !should_play {
+                    player.pause();
+                }
+                Ok(((output, player, duration), kind))
             }) {
                 Ok((output, kind)) => {
                     active = Some(output);
@@ -203,16 +286,16 @@ fn worker(
                 }
             }
         }
-        if !downloading {
+        if downloading < MAX_DOWNLOADS {
             if let Some((id, input, resume)) = pending.take() {
-                downloading = true;
+                downloading += 1;
                 let results = results.clone();
                 thread::spawn(move || {
-                    let _ = results.send((id, resume, fetch(input)));
+                    let _ = results.send((id, resume, true, fetch(input)));
                 });
             }
         }
-        if let Some((_, player)) = active.as_ref() {
+        if let Some((_, player, duration)) = active.as_ref() {
             if player.empty() {
                 active = None;
                 *position.lock().unwrap() = Playback {
@@ -226,6 +309,7 @@ fn worker(
                     position_ms: player.get_pos().as_millis() as u64,
                     playing: !player.is_paused(),
                     ready: true,
+                    duration_ms: *duration,
                 };
             }
         }

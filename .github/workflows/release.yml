@@ -39,7 +39,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: macOS Universal DMG
         if: runner.os == 'macOS'
-        run: bash packaging/macos.sh
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmg-venv"
+          "$RUNNER_TEMP/dmg-venv/bin/python" -m pip install dmgbuild==1.6.7
+          DMGBUILD_BIN="$RUNNER_TEMP/dmg-venv/bin/dmgbuild" bash packaging/macos.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.os }}

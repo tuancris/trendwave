@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -121,6 +121,7 @@ pub struct SaveRequest {
     pub mode: SourceMode,
     pub quality: Quality,
     pub local: Option<Saved>,
+    pub preview: Option<crate::discovery::Preview>,
 }
 
 pub fn save_in_background(request: SaveRequest, done: mpsc::Sender<catalog::Result<Saved>>) {
@@ -136,19 +137,14 @@ fn save(request: SaveRequest) -> catalog::Result<Saved> {
 
 fn save_at(root: &Path, request: SaveRequest) -> catalog::Result<Saved> {
     fs::create_dir_all(root).map_err(fs_error)?;
-    let media = if let Some(saved) = request.local {
+    let mut media = if let Some(saved) = request.local {
         const LIMIT: u64 = 96 * 1024 * 1024;
-        let mut bytes = Vec::new();
-        File::open(saved.path())
-            .map_err(fs_error)?
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(fs_error)?;
-        if bytes.len() as u64 > LIMIT {
+        let file = File::open(saved.path()).map_err(fs_error)?;
+        if file.metadata().map_err(fs_error)?.len() > LIMIT {
             return Err(tr!("Saved audio is too large.", "Tệp đã lưu quá lớn.").into());
         }
         catalog::Media {
-            bytes,
+            file,
             kind: if saved.filename == "source.mp4" {
                 MediaKind::Video
             } else {
@@ -158,6 +154,8 @@ fn save_at(root: &Path, request: SaveRequest) -> catalog::Result<Saved> {
             artist: Some(saved.artist),
             url: saved.url,
         }
+    } else if let Some(preview) = request.preview {
+        catalog::load_preview(&preview)?
     } else {
         catalog::load_media(&request.url, request.mode)?
     };
@@ -165,7 +163,12 @@ fn save_at(root: &Path, request: SaveRequest) -> catalog::Result<Saved> {
         .prefix("track-")
         .tempdir_in(root)
         .map_err(fs_error)?;
-    let filename = store_audio(directory.path(), &media.bytes, request.quality, media.kind)?;
+    let filename = store_audio(
+        directory.path(),
+        &mut media.file,
+        request.quality,
+        media.kind,
+    )?;
     let mut saved = Saved {
         title: media
             .title
@@ -188,20 +191,181 @@ fn save_at(root: &Path, request: SaveRequest) -> catalog::Result<Saved> {
     Ok(saved)
 }
 
+pub struct PreparedAlbum {
+    _staging: tempfile::TempDir,
+    pub tracks: Vec<Saved>,
+    pub skipped: usize,
+}
+
+fn album_links(input: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    input
+        .split_whitespace()
+        .filter_map(|word| {
+            let word = word.trim_matches(['<', '>', ',', ';', '"']);
+            if word.len() > 2048 {
+                return None;
+            }
+            let mut url = url::Url::parse(word)
+                .ok()
+                .filter(crate::catalog::page_allowed)?;
+            url.set_query(None);
+            url.set_fragment(None);
+            let canonical = url::Url::parse(url.as_str().trim_end_matches('/'))
+                .ok()?
+                .to_string();
+            seen.insert(canonical.clone()).then_some(canonical)
+        })
+        .take(25)
+        .collect()
+}
+
+pub fn prepare_album(
+    playlist: String,
+    input: &str,
+) -> Option<mpsc::Receiver<catalog::Result<PreparedAlbum>>> {
+    let links = album_links(input);
+    if playlist.trim().is_empty() || links.is_empty() {
+        return None;
+    }
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = (|| {
+            let root =
+                root().ok_or_else(|| fs_error(std::io::Error::other("No library folder")))?;
+            let parent = root
+                .parent()
+                .ok_or_else(|| fs_error(std::io::Error::other("No staging folder")))?;
+            fs::create_dir_all(parent).map_err(fs_error)?;
+            let staging = tempfile::Builder::new()
+                .prefix(".album-")
+                .tempdir_in(parent)
+                .map_err(fs_error)?;
+            let mut tracks = Vec::new();
+            let mut canonical = std::collections::HashSet::new();
+            let mut skipped = 0;
+            for link in links {
+                match save_at(
+                    staging.path(),
+                    SaveRequest {
+                        url: link,
+                        title: tr!("TikTok sound", "Âm thanh TikTok").into(),
+                        playlist: playlist.clone(),
+                        mode: SourceMode::PreferSound,
+                        quality: Quality::Original,
+                        local: None,
+                        preview: None,
+                    },
+                ) {
+                    Ok(saved)
+                        if File::open(saved.path())
+                            .ok()
+                            .and_then(|file| rodio::Decoder::try_from(file).ok())
+                            .is_some_and(|mut decoder| decoder.next().is_some())
+                            && canonical.insert(saved.url.clone()) =>
+                    {
+                        tracks.push(saved)
+                    }
+                    _ => skipped += 1,
+                }
+            }
+            Ok(PreparedAlbum {
+                _staging: staging,
+                tracks,
+                skipped,
+            })
+        })();
+        let _ = send.send(result);
+    });
+    Some(receive)
+}
+
+impl PreparedAlbum {
+    pub fn review_text(&self) -> String {
+        self.tracks
+            .iter()
+            .enumerate()
+            .map(|(index, track)| {
+                format!("{}: {}", index + 1, track.title.replace(['\n', '\r'], " "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn save_review(self, review: &str) -> String {
+        let mut seen = std::collections::HashSet::new();
+        let selections = review
+            .lines()
+            .filter_map(|line| {
+                let (number, title) = line.split_once(':')?;
+                let index = number.trim().parse::<usize>().ok()?.checked_sub(1)?;
+                seen.insert(index)
+                    .then_some((index, title.trim().to_owned()))
+            })
+            .collect();
+        let (saved, failed) = self.save(selections);
+        format!(
+            "{saved} {} · {failed} {}",
+            tr!("saved", "bài đã lưu"),
+            tr!("failed", "lỗi lưu")
+        )
+    }
+
+    pub fn save(self, selections: Vec<(usize, String)>) -> (usize, usize) {
+        let mut saved = 0;
+        let requested = selections.len();
+        if let Some(root) = root().filter(|path| fs::create_dir_all(path).is_ok()) {
+            let existing = list();
+            for (index, title) in selections {
+                let Some(track) = self.tracks.get(index) else {
+                    continue;
+                };
+                let Some(name) = track.directory.file_name() else {
+                    continue;
+                };
+                if let Some(mut prior) = existing.iter().find(|item| item.url == track.url).cloned()
+                {
+                    if prior
+                        .playlists
+                        .iter()
+                        .any(|album| track.playlists.contains(album))
+                    {
+                        saved += 1;
+                        continue;
+                    }
+                    prior.playlists.extend(track.playlists.clone());
+                    if prior.persist().is_ok() {
+                        saved += 1;
+                    }
+                    continue;
+                }
+                let mut track = track.clone();
+                if !title.trim().is_empty() {
+                    track.title = title.trim().chars().take(180).collect();
+                }
+                if track.persist().is_ok() && fs::rename(&track.directory, root.join(name)).is_ok()
+                {
+                    saved += 1;
+                }
+            }
+        }
+        (saved, requested - saved)
+    }
+}
+
 fn store_audio(
     directory: &Path,
-    bytes: &[u8],
+    source: &mut File,
     quality: Quality,
     kind: MediaKind,
 ) -> catalog::Result<&'static str> {
-    let is_mp3 = bytes.starts_with(b"ID3")
-        || (bytes.len() >= 4 && bytes[0] == 0xff && bytes[1] & 0xe6 == 0xe2);
-    if is_mp3 {
-        write_media(&directory.join("audio.mp3"), bytes)?;
+    let header = catalog::media_header(source).map_err(fs_error)?;
+    if catalog::is_mp3(&header) {
+        write_media(&directory.join("audio.mp3"), source)?;
         return Ok("audio.mp3");
     }
     let input = directory.join("input.bin");
-    write_media(&input, bytes)?;
+    write_media(&input, source)?;
     let copy = matches!(quality, Quality::Original);
     let name = if copy { "audio.m4a" } else { "audio.mp3" };
     let converted = transcode(&input, &directory.join(name), copy);
@@ -210,7 +374,7 @@ fn store_audio(
             fs::remove_file(input).map_err(fs_error)?;
             Ok(name)
         }
-        Err(_) if copy && bytes.get(4..8) == Some(b"ftyp") => {
+        Err(_) if copy && header.get(4..8) == Some(b"ftyp") => {
             let name = if matches!(kind, MediaKind::Video) {
                 "source.mp4"
             } else {
@@ -227,10 +391,10 @@ fn store_audio(
     }
 }
 
-fn write_media(path: &Path, bytes: &[u8]) -> catalog::Result<()> {
-    let mut file = File::create(path).map_err(fs_error)?;
-    file.write_all(bytes).map_err(fs_error)?;
-    file.sync_all().map_err(fs_error)
+fn write_media(path: &Path, source: &mut File) -> catalog::Result<()> {
+    let mut output = File::create(path).map_err(fs_error)?;
+    io::copy(source, &mut output).map_err(fs_error)?;
+    output.sync_all().map_err(fs_error)
 }
 
 fn transcode(input: &Path, destination: &Path, copy: bool) -> catalog::Result<()> {
@@ -246,6 +410,13 @@ fn transcode(input: &Path, destination: &Path, copy: bool) -> catalog::Result<()
                 let neighbor = exe.with_file_name(binary);
                 if neighbor.is_file() {
                     return neighbor;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            for directory in ["/opt/homebrew/bin", "/usr/local/bin"] {
+                let installed = Path::new(directory).join(binary);
+                if installed.is_file() {
+                    return installed;
                 }
             }
             PathBuf::from(binary)
@@ -328,10 +499,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn album_links_are_cleaned_and_deduplicated() {
+        let link = "https://www.tiktok.com/@creator/photo/7708212452827204884";
+        let batch = format!("{link}?share=1\n{link}/#preview\nhttps://example.com/video/123");
+        assert_eq!(album_links(&batch), [link]);
+    }
+
+    #[test]
     fn keeps_original_mp3_exactly() {
         let temp = tempfile::tempdir().unwrap();
         let bytes = b"ID3mock";
-        let file = store_audio(temp.path(), bytes, Quality::Original, MediaKind::Sound).unwrap();
+        let input = temp.path().join("fixture");
+        fs::write(&input, bytes).unwrap();
+        let mut source = File::open(input).unwrap();
+        let file = store_audio(
+            temp.path(),
+            &mut source,
+            Quality::Original,
+            MediaKind::Sound,
+        )
+        .unwrap();
         assert_eq!(fs::read(temp.path().join(file)).unwrap(), bytes);
     }
 
@@ -349,6 +536,7 @@ mod tests {
                 mode: SourceMode::PreferSound,
                 quality: Quality::Original,
                 local: None,
+                preview: None,
             },
         )
         .unwrap();
@@ -375,6 +563,7 @@ mod tests {
                 mode: SourceMode::VideoOnly,
                 quality: Quality::Mp3,
                 local: None,
+                preview: None,
             },
         )
         .unwrap();

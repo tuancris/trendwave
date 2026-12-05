@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     io::Read,
+    path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -34,7 +35,9 @@ struct Asset {
 #[derive(Clone)]
 struct Update {
     version: Version,
-    url: String,
+    target: String,
+    #[cfg(target_os = "macos")]
+    local_sha256: Option<String>,
 }
 
 fn select(release: Release, current: &Version, asset: &str) -> Option<Update> {
@@ -47,8 +50,10 @@ fn select(release: Release, current: &Version, asset: &str) -> Option<Update> {
         .iter()
         .any(|entry| entry.name == asset && entry.state == "uploaded" && entry.size > 0)
         .then(|| Update {
-            url: format!("{REPO}/releases/download/v{version}/{asset}"),
+            target: format!("{REPO}/releases/download/v{version}/{asset}"),
             version,
+            #[cfg(target_os = "macos")]
+            local_sha256: None,
         })
 }
 
@@ -106,13 +111,54 @@ fn fetch() -> Result<Option<Update>, Box<dyn std::error::Error>> {
     ))
 }
 
+#[derive(Deserialize)]
+struct LocalRelease {
+    version: String,
+    path: PathBuf,
+    #[cfg(target_os = "macos")]
+    sha256: Option<String>,
+}
+
+fn local_release() -> Option<Update> {
+    let path = crate::language::settings_dir()?.join("local-update.json");
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(8193).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 8192 {
+        return None;
+    }
+    let release: LocalRelease = serde_json::from_slice(&bytes).ok()?;
+    let current = Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
+    let version = Version::parse(&release.version).ok()?;
+    if version <= current
+        || !version.pre.is_empty()
+        || !release.path.is_absolute()
+        || !release.path.is_file()
+        || release.path.file_name()?.to_str()? != asset_name()
+    {
+        return None;
+    }
+    Some(Update {
+        version,
+        target: release.path.to_str()?.to_owned(),
+        #[cfg(target_os = "macos")]
+        local_sha256: release
+            .sha256
+            .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())),
+    })
+}
+
 type CheckResult = Result<Option<Update>, ()>;
 
 pub struct Checker {
     next: Cell<Instant>,
     result: RefCell<Option<mpsc::Receiver<CheckResult>>>,
     available: RefCell<Option<Update>>,
+    local_next: Cell<Instant>,
+    local: RefCell<Option<Update>>,
     manual: Cell<bool>,
+    #[cfg(target_os = "macos")]
+    installer: RefCell<Option<std::process::Child>>,
 }
 
 pub struct Notice {
@@ -130,7 +176,11 @@ impl Checker {
             next: Cell::new(Instant::now()),
             result: RefCell::new(None),
             available: RefCell::new(None),
+            local_next: Cell::new(Instant::now()),
+            local: RefCell::new(None),
             manual: Cell::new(false),
+            #[cfg(target_os = "macos")]
+            installer: RefCell::new(None),
         }
     }
 
@@ -145,15 +195,41 @@ impl Checker {
         });
     }
 
+    fn best(&self) -> Option<Update> {
+        let local = self.local.borrow();
+        let remote = self.available.borrow();
+        match (local.as_ref(), remote.as_ref()) {
+            (Some(local), Some(remote)) if remote.version > local.version => Some(remote.clone()),
+            (Some(local), _) => Some(local.clone()),
+            (None, remote) => remote.cloned(),
+        }
+    }
+
     pub fn click(&self) -> &'static str {
-        if let Some(update) = self.available.borrow().as_ref() {
-            return if open(&update.url) {
-                tr!(
-                    "Opened the download in your browser.",
-                    "Đã mở link tải trong trình duyệt."
-                )
+        *self.local.borrow_mut() = local_release();
+        if let Some(update) = self.best() {
+            #[cfg(target_os = "macos")]
+            if update.local_sha256.is_some() {
+                if self.installer.borrow().is_some() {
+                    return tr!("Installing update…", "Đang cài bản cập nhật…");
+                }
+                if let Some(installer) = install_local(&update) {
+                    self.installer.replace(Some(installer));
+                    return tr!("Installing update…", "Đang cài bản cập nhật…");
+                }
+            }
+            let remote = update.target.starts_with("https://");
+            return if open(&update.target) {
+                if remote {
+                    tr!(
+                        "Opened the download in your browser.",
+                        "Đã mở link tải trong trình duyệt."
+                    )
+                } else {
+                    tr!("Opened the local installer.", "Đã mở bộ cài trên máy.")
+                }
             } else {
-                tr!("Could not open the browser.", "Không mở được trình duyệt.")
+                tr!("Could not open the installer.", "Không mở được bộ cài.")
             };
         }
         self.manual.set(true);
@@ -162,6 +238,59 @@ impl Checker {
     }
 
     pub fn poll(&self) -> Option<Notice> {
+        #[cfg(target_os = "macos")]
+        {
+            let failed = self
+                .installer
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|child| !matches!(child.try_wait(), Ok(None)));
+            if failed {
+                self.installer.take();
+                let update = self.best()?;
+                let _ = open(&update.target);
+                return Some(Notice {
+                    label: format!("↓ {}", update.version),
+                    status: Some(
+                        tr!(
+                            "Opened the installer for a manual update.",
+                            "Hãy kéo app vào Ứng dụng để cài bản mới."
+                        )
+                        .into(),
+                    ),
+                });
+            }
+        }
+        let before = self.best().map(|update| update.version);
+        if Instant::now() >= self.local_next.get() {
+            self.local_next.set(Instant::now() + Duration::from_secs(5));
+            *self.local.borrow_mut() = local_release();
+        }
+        let remote_status = self.poll_remote();
+        let best = self.best();
+        let after = best.as_ref().map(|update| &update.version);
+        if before.as_ref() == after && remote_status.is_none() {
+            return None;
+        }
+        let status = if before.as_ref() != after {
+            best.as_ref().map(|update| {
+                format!(
+                    "{} {}",
+                    tr!("New version available", "Có bản mới"),
+                    update.version
+                )
+            })
+        } else {
+            remote_status.flatten()
+        };
+        let label = best.map_or_else(
+            || button_label().into(),
+            |update| format!("↓ {}", update.version),
+        );
+        Some(Notice { label, status })
+    }
+
+    fn poll_remote(&self) -> Option<Option<String>> {
         let pending = self.result.borrow().as_ref().map(mpsc::Receiver::try_recv);
         let result = match pending {
             Some(Ok(result)) => result,
@@ -180,18 +309,8 @@ impl Checker {
         let mut current = self.available.borrow_mut();
         let status = match result {
             Ok(Some(update)) => {
-                let changed = current
-                    .as_ref()
-                    .is_none_or(|seen| seen.version != update.version);
-                let message = (changed || manual).then(|| {
-                    format!(
-                        "{} {}",
-                        tr!("New version available", "Có bản mới"),
-                        update.version
-                    )
-                });
                 *current = Some(update);
-                message
+                None
             }
             Ok(None) => {
                 *current = None;
@@ -211,12 +330,34 @@ impl Checker {
                 .into()
             }),
         };
-        let label = current.as_ref().map_or_else(
-            || button_label().into(),
-            |update| format!("↓ {}", update.version),
-        );
-        Some(Notice { label, status })
+        Some(status)
     }
+}
+
+#[cfg(target_os = "macos")]
+fn install_local(update: &Update) -> Option<std::process::Child> {
+    let executable = std::env::current_exe().ok()?;
+    let app = executable.parent()?.parent()?.parent()?;
+    let applications = PathBuf::from(std::env::var_os("HOME")?).join("Applications");
+    if app.file_name()?.to_str()? != "Trend Wave.app"
+        || (app.parent()? != std::path::Path::new("/Applications") && app.parent()? != applications)
+    {
+        return None;
+    }
+    std::process::Command::new("/bin/bash")
+        .arg("-c")
+        .arg(include_str!("../packaging/install-local-update.sh"))
+        .arg("trend-wave-updater")
+        .arg(&update.target)
+        .arg(update.local_sha256.as_ref()?)
+        .arg(update.version.to_string())
+        .arg(app)
+        .arg(std::process::id().to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()
 }
 
 fn open(url: &str) -> bool {
@@ -257,7 +398,7 @@ mod tests {
         let current = Version::parse("0.2.9").unwrap();
         let update = select(serde_json::from_str(fixture).unwrap(), &current, asset).unwrap();
         assert_eq!(
-            update.url,
+            update.target,
             format!("{REPO}/releases/download/v0.2.10/{asset}")
         );
         for invalid in [

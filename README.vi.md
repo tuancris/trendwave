@@ -1,58 +1,39 @@
-<p align="center"><img src="packaging/icons/trend-wave.png" alt="Trend Wave" width="104"></p>
-
 # Trend Wave
 
-Trình nghe sound TikTok cho Windows và macOS.
+Trình nghe âm thanh TikTok viết bằng Rust cho macOS và Windows. Dán link bài đăng công khai, nghe thử và gom các bài muốn giữ vào album để nghe ngoại tuyến.
 
-## Cài đặt và chọn ngôn ngữ
+[Tải bản mới nhất](https://github.com/tuancris/trendwave/releases/latest) · [English](README.md) · [Nhật ký thay đổi](CHANGELOG.md)
 
-Trên Windows, mở **bộ cài setup EXE**. Hộp thoại đầu tiên hỏi bằng tiếng Anh và có hai lựa chọn **English** và **Tiếng Việt**. Bộ cài và app dùng ngôn ngữ đã chọn. Có thể đổi lại qua nút **Ngôn ngữ / Language** trong app, kể cả bản portable và macOS.
+## Cài đặt
 
-## Dùng như thế nào?
+| Nền tảng | Tệp tải |
+| --- | --- |
+| macOS · Apple Silicon và Intel | `trend-wave-macos-universal.dmg` |
+| Windows 11 · bộ cài x64 | `trend-wave-windows-x64-setup.exe` |
+| Windows 11 · bản portable x64 | `trend-wave-windows-x64.exe` |
 
-1. Mở app. Danh sách **Trend Wave** tự tải từ [TokConnect Hot Sounds](https://tokconnect.com/trends/songs/). Dòng dưới tiêu đề ghi số bài, phạm vi và ngày của bảng.
-2. Chọn một sound, rồi bấm **Phát bài đã chọn**. Trên Windows có thể bấm đúp vào dòng. App tìm nguồn audio lúc bạn chọn bài, giữ audio trong RAM và phát bằng trình âm thanh native.
-3. Muốn nghe từ một video hoặc bài ảnh cụ thể, dán link vào ô dưới cùng rồi bấm **Phát link**. Khi danh sách đang phát, app chuyển sang mục kế tiếp nếu sound hiện tại phát hết.
+Trên macOS, mở DMG rồi kéo **Trend Wave** vào **Ứng dụng**. Bản phát hành được ký ad-hoc. Trên Windows, chọn ngôn ngữ trong bộ cài hoặc mở EXE portable. Có thể đổi lại bằng nút **Ngôn ngữ**.
 
-Trang [Trending TikTok Music trên Discover](https://www.tiktok.com/discover/trending-tiktok-music) hiện không trả bảng sound có thứ hạng trong HTML công khai. App dùng nguồn công khai thay thế, xếp theo tổng số video dùng sound. Nguồn này hiện trả 50 mục và không có bảng riêng cho Việt Nam.
+Nút **Cập nhật** kiểm tra các bản đã phát hành trên GitHub. Bản build local còn có thể báo cập nhật trực tiếp trên máy phát triển macOS.
 
-**Làm mới** cập nhật bảng ngay trong app. Nếu mạng lỗi, app vẫn giữ danh sách đã tải. Thanh điều khiển có **Bài trước**, **Bài sau**, **Thử lại** và dòng trạng thái kèm tên bài.
+## Nghe và lưu nhạc
 
-## Yêu thích, playlist và MP3
+1. **Thêm link TikTok** để phát sound, nghe bản edit trong video hoặc thêm vào hàng đợi. Bài ảnh sử dụng soundtrack đính kèm nếu có.
+2. **Thịnh hành** cho chọn Việt Nam hoặc Toàn cầu. Việt Nam dùng bảng Chartex bảy ngày và Toàn cầu dùng mẫu video công khai của vidIQ. Nếu Chartex ghép được tên bài, app hiện tên và nghệ sĩ cạnh thông tin sound. Audio phát vẫn là sound TikTok.
+3. **Nhập album** nhận tối đa 25 link. App kiểm tra nguồn phát, cho đổi tên hoặc bỏ bài trước khi lưu. Bài đã lưu có thể phát ngoại tuyến.
 
-Dán link TikTok rồi bấm **Phát link** để nghe sound riêng nếu có, hoặc **Phát bản edit** để nghe đúng phần audio trong video. **Lưu audio…** dùng bài đang phát, hoặc link trong ô nhập nếu chưa mở bài nào.
+Trình phát có âm lượng riêng, tắt tiếng, tua khi nguồn có thời lượng, hàng đợi, hẹn giờ và tùy chọn tạm dừng khi thu nhỏ. [FFmpeg](https://ffmpeg.org/download.html) dùng cho chuyển mã MP3 hoặc tách M4A. Có thể đặt trên PATH hoặc trỏ biến `TREND_WAVE_FFMPEG` tới tệp thực thi.
 
-- **Giữ chất lượng gốc** lưu nguyên MP3. Nếu nguồn là audio trong MP4 và có FFmpeg, app tách sang M4A mà không mã hóa lại khi codec tương thích. Nếu chưa tách được, app có thể giữ MP4 gốc để phát audio ngoại tuyến.
-- **MP3 HQ** chuyển mã bằng LAME VBR V0 khi cần. Nếu nguồn đã là MP3, app lưu nguyên tệp. Chọn **Sound riêng** hoặc **Bản edit** trong menu.
-- Bấm **Trending / Yêu thích** để mở album. Nhập tên playlist trước khi lưu để tạo playlist hoặc thêm bài. Xóa tên trong ô rồi bấm **Mở playlist** để chọn playlist đã lưu. Bài offline lưu lại vị trí nghe dở.
-- **Mở thư mục** để lấy tệp đã lưu. **Thu vào khay** trên Windows hoặc **Thu vào thanh menu** trên macOS giữ phát nền, với nút điều khiển từ menu hệ thống. App cũng đăng ký các nút media với hệ điều hành.
+## Đo RAM và mã nguồn
 
-Để chuyển sang MP3 hoặc tách M4A, dùng [FFmpeg](https://ffmpeg.org/download.html) có LAME. Đặt FFmpeg cạnh executable, thêm vào PATH, hoặc đặt biến `TREND_WAVE_FFMPEG` thành đường dẫn đầy đủ. macOS cũng tìm ở các thư mục Homebrew phổ biến. Nghe và lưu sound đã là MP3 không cần FFmpeg.
+| Ứng dụng | RAM vật lý trung vị |
+| --- | ---: |
+| Trend Wave 0.2.11 | 30,2 MiB |
+| Google Chrome 158, một tab phát và các tiến trình con | 260,8 MiB |
 
-## Khi sound không có audio trên trang công khai
-
-Nếu TikTok không trả audio cho trang sound, app có thể gọi [TokConnect API](https://tokconnect.com/docs/api/sounds-hashtags-places/) để tìm một video dùng đúng sound. Tích hợp này cần API key riêng của bạn và có thể dùng credit mỗi lần tra cứu. Cài đặt trong biến môi trường `TOKCONNECT_API_KEY` trước khi mở app. Chỉ ID sound được gửi cho dịch vụ đó. Ô dán link bài đăng vẫn hoạt động độc lập.
-
-PowerShell, khi đã có bản Windows trong thư mục `dist`:
-
-```powershell
-$env:TOKCONNECT_API_KEY = Read-Host "TokConnect API key" -MaskInput
-.\dist\trend-wave-windows-x64.exe
-```
-
-## Cập nhật
-
-App kiểm tra GitHub Releases khi mở và mỗi 30 phút. Nút **Cập nhật** kiểm tra ngay. Khi có bản ổn định mới và file phù hợp, nút hiện số phiên bản. Bấm để mở link tải trong trình duyệt.
-
-## Mã nguồn
-
-- **Windows** dùng Win32 và GDI, **macOS** dùng AppKit.
-- Giao diện tối, có vùng danh sách, điều khiển phát và ô link riêng. Âm thanh phát qua Rodio/CPAL.
-- Cần Rust stable và bộ công cụ MSVC/Windows SDK, hoặc Xcode command-line tools trên macOS.
+Hai ứng dụng phát cùng một tệp AAC trên macOS 15.8.3. Xem [số liệu đầy đủ và cách đo](docs/memory.md). Giao diện dùng AppKit hoặc Win32/GDI. Audio tải qua mạng được ghi vào tệp tạm có giới hạn rồi đọc từ đĩa. Xem [nguồn dữ liệu](docs/sources.md) và [cách đóng gói](docs/RELEASING.md).
 
 ```sh
 cargo test --locked
 cargo run --locked
 ```
-
-[English](README.md) · [Ghi chú nguồn](docs/sources.md) · [Đóng gói và phát hành](docs/RELEASING.md) · [Changelog](CHANGELOG.md)

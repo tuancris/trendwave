@@ -1,4 +1,9 @@
 /target/
 /dist/
+*.dmg
+*.exe
+*.msi
+*.app/
+*.dSYM/
 /chart.json
 .DS_Store
