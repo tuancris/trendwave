@@ -15,6 +15,7 @@ use crate::language::tr;
 const REPO: &str = "https://github.com/tuancris/trendwave";
 const API: &str = "https://api.github.com/repos/tuancris/trendwave/releases/latest";
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
+const RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
 const MAX_RESPONSE: u64 = 256 * 1024;
 
 #[derive(Deserialize)]
@@ -30,6 +31,8 @@ struct Asset {
     name: String,
     state: String,
     size: u64,
+    #[cfg(target_os = "macos")]
+    digest: Option<String>,
 }
 
 #[derive(Clone)]
@@ -37,7 +40,7 @@ struct Update {
     version: Version,
     target: String,
     #[cfg(target_os = "macos")]
-    local_sha256: Option<String>,
+    sha256: Option<String>,
 }
 
 fn select(release: Release, current: &Version, asset: &str) -> Option<Update> {
@@ -48,12 +51,16 @@ fn select(release: Release, current: &Version, asset: &str) -> Option<Update> {
     release
         .assets
         .iter()
-        .any(|entry| entry.name == asset && entry.state == "uploaded" && entry.size > 0)
-        .then(|| Update {
+        .find(|entry| entry.name == asset && entry.state == "uploaded" && entry.size > 0)
+        .map(|_entry| Update {
             target: format!("{REPO}/releases/download/v{version}/{asset}"),
             version,
             #[cfg(target_os = "macos")]
-            local_sha256: None,
+            sha256: _entry
+                .digest
+                .as_deref()
+                .and_then(|digest| digest.strip_prefix("sha256:"))
+                .and_then(valid_sha256),
         })
 }
 
@@ -119,9 +126,15 @@ struct LocalRelease {
     sha256: Option<String>,
 }
 
+#[cfg(target_os = "macos")]
+fn valid_sha256(value: &str) -> Option<String> {
+    (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| value.to_ascii_lowercase())
+}
+
 fn local_release() -> Option<Update> {
-    let path = crate::language::settings_dir()?.join("local-update.json");
-    let file = std::fs::File::open(path).ok()?;
+    let support = crate::language::settings_dir()?;
+    let file = std::fs::File::open(support.join("local-update.json")).ok()?;
     let mut bytes = Vec::new();
     file.take(8193).read_to_end(&mut bytes).ok()?;
     if bytes.len() > 8192 {
@@ -130,11 +143,22 @@ fn local_release() -> Option<Update> {
     let release: LocalRelease = serde_json::from_slice(&bytes).ok()?;
     let current = Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
     let version = Version::parse(&release.version).ok()?;
-    if version <= current
-        || !version.pre.is_empty()
-        || !release.path.is_absolute()
-        || !release.path.is_file()
+    if version <= current || !version.pre.is_empty() {
+        return None;
+    }
+    // Legacy manifests pointed into Documents. Reject them before touching the path.
+    #[cfg(target_os = "macos")]
+    if release.path
+        != support
+            .join("Updates")
+            .join(version.to_string())
+            .join(asset_name())
+    {
+        return None;
+    }
+    if !release.path.is_absolute()
         || release.path.file_name()?.to_str()? != asset_name()
+        || !release.path.is_file()
     {
         return None;
     }
@@ -142,9 +166,7 @@ fn local_release() -> Option<Update> {
         version,
         target: release.path.to_str()?.to_owned(),
         #[cfg(target_os = "macos")]
-        local_sha256: release
-            .sha256
-            .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())),
+        sha256: Some(valid_sha256(release.sha256.as_deref()?)?),
     })
 }
 
@@ -199,7 +221,7 @@ impl Checker {
         let local = self.local.borrow();
         let remote = self.available.borrow();
         match (local.as_ref(), remote.as_ref()) {
-            (Some(local), Some(remote)) if remote.version > local.version => Some(remote.clone()),
+            (Some(local), Some(remote)) if remote.version >= local.version => Some(remote.clone()),
             (Some(local), _) => Some(local.clone()),
             (None, remote) => remote.cloned(),
         }
@@ -209,28 +231,38 @@ impl Checker {
         *self.local.borrow_mut() = local_release();
         if let Some(update) = self.best() {
             #[cfg(target_os = "macos")]
-            if update.local_sha256.is_some() {
+            {
                 if self.installer.borrow().is_some() {
                     return tr!("Installing update…", "Đang cài bản cập nhật…");
                 }
-                if let Some(installer) = install_local(&update) {
+                if let Some(installer) = install_update(&update) {
                     self.installer.replace(Some(installer));
-                    return tr!("Installing update…", "Đang cài bản cập nhật…");
+                    return tr!(
+                        "Preparing and installing update…",
+                        "Đang chuẩn bị và cài bản cập nhật…"
+                    );
                 }
+                return tr!(
+                    "Automatic installation is unavailable. Install the DMG from Releases.",
+                    "Chưa thể tự cài. Hãy dùng bộ cài DMG trên GitHub Releases."
+                );
             }
-            let remote = update.target.starts_with("https://");
-            return if open(&update.target) {
-                if remote {
-                    tr!(
-                        "Opened the download in your browser.",
-                        "Đã mở link tải trong trình duyệt."
-                    )
+            #[cfg(windows)]
+            {
+                let remote = update.target.starts_with("https://");
+                return if open(&update.target) {
+                    if remote {
+                        tr!(
+                            "Opened the download in your browser.",
+                            "Đã mở link tải trong trình duyệt."
+                        )
+                    } else {
+                        tr!("Opened the local installer.", "Đã mở bộ cài trên máy.")
+                    }
                 } else {
-                    tr!("Opened the local installer.", "Đã mở bộ cài trên máy.")
-                }
-            } else {
-                tr!("Could not open the installer.", "Không mở được bộ cài.")
-            };
+                    tr!("Could not open the installer.", "Không mở được bộ cài.")
+                };
+            }
         }
         self.manual.set(true);
         self.start();
@@ -248,13 +280,12 @@ impl Checker {
             if failed {
                 self.installer.take();
                 let update = self.best()?;
-                let _ = open(&update.target);
                 return Some(Notice {
                     label: format!("↓ {}", update.version),
                     status: Some(
                         tr!(
-                            "Opened the installer for a manual update.",
-                            "Hãy kéo app vào Ứng dụng để cài bản mới."
+                            "Update failed. Your current version is still available.",
+                            "Cài cập nhật thất bại. Bạn vẫn có thể dùng bản hiện tại."
                         )
                         .into(),
                     ),
@@ -304,7 +335,12 @@ impl Checker {
             }
         };
         self.result.borrow_mut().take();
-        self.next.set(Instant::now() + INTERVAL);
+        let interval = if result.is_err() {
+            RETRY_INTERVAL
+        } else {
+            INTERVAL
+        };
+        self.next.set(Instant::now() + interval);
         let manual = self.manual.replace(false);
         let mut current = self.available.borrow_mut();
         let status = match result {
@@ -314,7 +350,7 @@ impl Checker {
             }
             Ok(None) => {
                 *current = None;
-                manual.then(|| {
+                (manual && self.local.borrow().is_none()).then(|| {
                     tr!(
                         "No newer release is available.",
                         "Chưa có bản phát hành mới."
@@ -335,7 +371,7 @@ impl Checker {
 }
 
 #[cfg(target_os = "macos")]
-fn install_local(update: &Update) -> Option<std::process::Child> {
+fn install_update(update: &Update) -> Option<std::process::Child> {
     let executable = std::env::current_exe().ok()?;
     let app = executable.parent()?.parent()?.parent()?;
     let applications = PathBuf::from(std::env::var_os("HOME")?).join("Applications");
@@ -349,7 +385,7 @@ fn install_local(update: &Update) -> Option<std::process::Child> {
         .arg(include_str!("../packaging/install-local-update.sh"))
         .arg("trend-wave-updater")
         .arg(&update.target)
-        .arg(update.local_sha256.as_ref()?)
+        .arg(update.sha256.as_ref()?)
         .arg(update.version.to_string())
         .arg(app)
         .arg(std::process::id().to_string())
@@ -360,30 +396,21 @@ fn install_local(update: &Update) -> Option<std::process::Child> {
         .ok()
 }
 
+#[cfg(windows)]
 fn open(url: &str) -> bool {
-    #[cfg(windows)]
-    {
-        use std::ptr::null_mut;
-        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-        let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
-        unsafe {
-            ShellExecuteW(
-                null_mut(),
-                std::ptr::null(),
-                url.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            ) as usize
-                > 32
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("/usr/bin/open")
-            .arg(url)
-            .spawn()
-            .is_ok()
+    use std::ptr::null_mut;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            std::ptr::null(),
+            url.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        ) as usize
+            > 32
     }
 }
 

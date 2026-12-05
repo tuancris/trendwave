@@ -30,6 +30,21 @@ enum View {
     Playlist(String),
 }
 
+pub struct Removal {
+    path: PathBuf,
+    album: Option<String>,
+}
+
+impl Removal {
+    pub fn label(&self) -> &'static str {
+        if self.album.is_some() {
+            tr!("Remove from album", "Xoá khỏi album")
+        } else {
+            tr!("Remove from library", "Xoá khỏi thư viện")
+        }
+    }
+}
+
 struct LibraryState {
     view: View,
     rows: Vec<Saved>,
@@ -516,6 +531,41 @@ impl Model {
 
     pub fn reload_library(&self) {
         self.library.borrow_mut().refresh();
+    }
+
+    pub fn removal_at(&self, index: usize) -> Option<Removal> {
+        let state = self.library.borrow();
+        let album = match &state.view {
+            View::Trending => return None,
+            View::Favorites => None,
+            View::Playlist(name) => Some(name.clone()),
+        };
+        Some(Removal {
+            path: state.rows.get(index)?.path(),
+            album,
+        })
+    }
+
+    pub fn remove_track(&self, removal: Removal) -> &'static str {
+        if library::remove(&removal.path, removal.album.as_deref()).is_err() {
+            return tr!("Could not remove the track.", "Không xoá được bài.");
+        }
+        if removal.album.is_none() {
+            self.queue
+                .borrow_mut()
+                .retain(|track| track.saved.as_ref() != Some(&removal.path));
+            let mut current = self.track.borrow_mut();
+            if current.as_ref().and_then(|track| track.saved.as_ref()) == Some(&removal.path) {
+                self.audio.stop();
+                current.take();
+            }
+        }
+        self.reload_library();
+        if removal.album.is_some() {
+            tr!("Removed from album.", "Đã xoá khỏi album.")
+        } else {
+            tr!("Removed from library.", "Đã xoá khỏi thư viện.")
+        }
     }
 
     pub fn poll_album(&self) -> Option<catalog::Result<library::PreparedAlbum>> {

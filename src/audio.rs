@@ -25,6 +25,7 @@ pub enum Input {
 
 enum Command {
     Play(usize, Input, u64),
+    Stop(usize),
     Toggle(Option<bool>),
     Volume(u8),
     Seek(u64),
@@ -70,6 +71,12 @@ impl Audio {
         let id = self.current.get().wrapping_add(1);
         self.current.set(id);
         let _ = self.commands.send(Command::Play(id, input, resume_ms));
+    }
+
+    pub fn stop(&self) {
+        let id = self.current.get().wrapping_add(1);
+        self.current.set(id);
+        let _ = self.commands.send(Command::Stop(id));
     }
 
     pub fn playback(&self) -> Option<(u64, bool, bool)> {
@@ -199,6 +206,17 @@ fn worker(
                     id,
                     Event::Status(tr!("Loading audio…", "Đang mở âm thanh…").into()),
                 ));
+            }
+            Ok(Command::Stop(id)) => {
+                generation = id;
+                pending = None;
+                if let Some((_, player, _)) = active.take() {
+                    player.stop();
+                }
+                *position.lock().unwrap() = Playback {
+                    id,
+                    ..Playback::default()
+                };
             }
             Ok(Command::Toggle(requested)) => {
                 should_play = requested.unwrap_or(!should_play);

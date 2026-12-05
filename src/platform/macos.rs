@@ -16,7 +16,7 @@ use crate::{
     catalog::SourceMode,
     library::{self, Quality},
     media_controls::{self, Controls},
-    model::Model,
+    model::{Model, Removal},
 };
 
 #[link(name = "AppKit", kind = "framework")]
@@ -96,6 +96,7 @@ struct State {
     chart: Retained<AnyObject>,
     scroller: Retained<AnyObject>,
     rows: RefCell<Vec<String>>,
+    context_removal: RefCell<Option<Removal>>,
     section: Retained<AnyObject>,
     heading: Retained<AnyObject>,
     chart_play: Retained<UiButton>,
@@ -254,6 +255,19 @@ define_class!(
                 let row: isize = unsafe { msg_send![table, clickedRow] };
                 if let Ok(index) = usize::try_from(row) {
                     state.model.play_rank(index);
+                }
+            }
+        }
+
+        #[unsafe(method(removeTrack:))]
+        fn remove_track(&self, _: &AnyObject) {
+            if let Some(state) = &*self.ivars().borrow() {
+                if let Some(removal) = state.context_removal.take() {
+                    let status = state.model.remove_track(removal);
+                    unsafe {
+                        refresh_chart(state);
+                        set_text(&state.status, status);
+                    }
                 }
             }
         }
@@ -1090,6 +1104,44 @@ define_class!(
                 let _: () = msg_send![super(self), highlight: pressed];
                 self.paint(pressed);
             }
+        }
+    }
+);
+
+objc2::extern_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "NSTableView"]
+    struct NativeTrackTable;
+);
+
+define_class!(
+    #[unsafe(super(NativeTrackTable, NSObject))]
+    #[ivars = ()]
+    struct TrackTable;
+
+    impl TrackTable {
+        #[unsafe(method_id(menuForEvent:))]
+        fn menu_for_event(&self, event: &AnyObject) -> Option<Retained<AnyObject>> {
+            (|| unsafe {
+                let controller: Option<Retained<Controller>> = msg_send![self, target];
+                let controller = controller?;
+                let state = controller.ivars().borrow();
+                let state = state.as_ref()?;
+                let location: Point = msg_send![event, locationInWindow];
+                let point: Point = msg_send![self, convertPoint: location, fromView: std::ptr::null::<AnyObject>()];
+                let row: isize = msg_send![self, rowAtPoint: point];
+                let removal = state.model.removal_at(usize::try_from(row).ok()?)?;
+                let title = text(removal.label());
+                state.context_removal.replace(Some(removal));
+                select_row(&state.chart, row as usize);
+                let menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
+                let item: Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
+                let empty = text("");
+                let item: Retained<AnyObject> = msg_send![item, initWithTitle: &*title, action: sel!(removeTrack:), keyEquivalent: &*empty];
+                let _: () = msg_send![&*item, setTarget: &*controller];
+                let _: () = msg_send![&*menu, addItem: &*item];
+                Some(menu)
+            })()
         }
     }
 );
@@ -2100,7 +2152,8 @@ pub fn run() {
             ButtonStyle::Quiet,
         );
 
-        let table: Retained<AnyObject> = msg_send![class!(NSTableView), new];
+        let table = TrackTable::alloc().set_ivars(());
+        let table: Retained<TrackTable> = msg_send![super(table), init];
         for (key, title, width, resize) in [
             ("rank", "#", 55.0f64, 0usize),
             ("track", tr!("Track", "Tên bài"), 501.0, 1),
@@ -2303,9 +2356,10 @@ pub fn run() {
             region,
             displayed_queue: Cell::new(usize::MAX),
             elapsed,
-            chart: table,
+            chart: table.into_super().into_super().into_super(),
             scroller,
             rows: RefCell::new(Vec::new()),
+            context_removal: RefCell::new(None),
             section,
             heading,
             chart_play,

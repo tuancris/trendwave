@@ -79,6 +79,25 @@ pub fn saved_at(path: &Path) -> Option<Saved> {
     (saved.path() == path).then_some(saved)
 }
 
+pub fn remove(path: &Path, album: Option<&str>) -> io::Result<()> {
+    let mut saved = saved_at(path)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Track is no longer saved"))?;
+    if let Some(album) = album {
+        saved.playlists.retain(|name| name != album);
+        return saved.persist();
+    }
+    let root = root().filter(|root| saved.directory.parent() == Some(root.as_path()));
+    let root = root.ok_or_else(|| io::Error::other("Track is outside the library"))?;
+    let trash = root.join(".Trash");
+    fs::create_dir_all(&trash)?;
+    let entry = tempfile::Builder::new()
+        .prefix("track-")
+        .tempdir_in(trash)?;
+    fs::rename(saved.directory, entry.path().join("track"))?;
+    let _ = entry.keep();
+    Ok(())
+}
+
 fn read_metadata(directory: &Path) -> Option<Saved> {
     let metadata = File::open(directory.join("track.json")).ok()?;
     let mut record: Saved = serde_json::from_reader(metadata.take(64 * 1024)).ok()?;

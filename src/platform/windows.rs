@@ -11,7 +11,7 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
     System::{
         Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
@@ -1116,6 +1116,77 @@ unsafe extern "system" fn handle_message(
             let window = create(hwnd);
             STATE.with(|state| *state.borrow_mut() = Some(window));
             SetTimer(hwnd, 1, 160, None);
+            0
+        }
+        WM_CONTEXTMENU => {
+            STATE.with(|state| {
+                let state = state.borrow();
+                let Some(window) = state.as_ref().filter(|window| w as HWND == window.chart) else {
+                    return;
+                };
+                let mut screen = POINT {
+                    x: l as i16 as i32,
+                    y: (l >> 16) as i16 as i32,
+                };
+                let keyboard = l == -1;
+                let index = if keyboard {
+                    let Ok(index) = usize::try_from(SendMessageW(window.chart, LB_GETCURSEL, 0, 0))
+                    else {
+                        return;
+                    };
+                    index
+                } else {
+                    let mut point = screen;
+                    ScreenToClient(window.chart, &mut point);
+                    let hit = SendMessageW(
+                        window.chart,
+                        LB_ITEMFROMPOINT,
+                        0,
+                        (point.x & 0xffff | (point.y << 16)) as LPARAM,
+                    );
+                    let index = hit as u16 as usize;
+                    let mut row = RECT::default();
+                    if hit >> 16 != 0
+                        || SendMessageW(
+                            window.chart,
+                            LB_GETITEMRECT,
+                            index,
+                            &mut row as *mut RECT as LPARAM,
+                        ) == LB_ERR as LRESULT
+                        || point.y < row.top
+                        || point.y >= row.bottom
+                    {
+                        return;
+                    }
+                    index
+                };
+                let Some(removal) = window.model.removal_at(index) else {
+                    return;
+                };
+                if keyboard {
+                    let mut row = RECT::default();
+                    if SendMessageW(
+                        window.chart,
+                        LB_GETITEMRECT,
+                        index,
+                        &mut row as *mut RECT as LPARAM,
+                    ) == LB_ERR as LRESULT
+                    {
+                        return;
+                    }
+                    screen = POINT {
+                        x: row.left,
+                        y: row.bottom,
+                    };
+                    ClientToScreen(window.chart, &mut screen);
+                }
+                SendMessageW(window.chart, LB_SETCURSEL, index, 0);
+                if popup(hwnd, screen.x, screen.y, &[removal.label()]) == 1 {
+                    let status = window.model.remove_track(removal);
+                    refresh_chart(window);
+                    SetWindowTextW(window.status, wide(status).as_ptr());
+                }
+            });
             0
         }
         WM_SIZE | WM_TIMER | WM_COMMAND | WM_HSCROLL => {

@@ -37,15 +37,22 @@ if [[ "${1:-}" == --local-update || ( -z "${1:-}" && -z "${CI:-}" ) ]]; then
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
-version, installer = sys.argv[1:]
+version, artifact = sys.argv[1:]
 directory = Path.home() / "Library/Application Support/Trend Wave"
-directory.mkdir(parents=True, exist_ok=True)
-digest = hashlib.sha256(Path(installer).read_bytes()).hexdigest()
-with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as file:
-    json.dump({"version": version, "path": installer, "sha256": digest}, file)
-Path(file.name).replace(directory / "local-update.json")
+updates = directory / "Updates" / version
+updates.mkdir(parents=True, exist_ok=True)
+installer = updates / Path(artifact).name
+with tempfile.NamedTemporaryFile(dir=updates, delete=False) as package:
+    with Path(artifact).open("rb") as source:
+        shutil.copyfileobj(source, package)
+Path(package.name).replace(installer)
+digest = hashlib.sha256(installer.read_bytes()).hexdigest()
+with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as manifest:
+    json.dump({"version": version, "path": str(installer), "sha256": digest}, manifest)
+Path(manifest.name).replace(directory / "local-update.json")
 PUBLISH
 fi

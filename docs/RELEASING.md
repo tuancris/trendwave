@@ -12,7 +12,7 @@ Run the **Release** workflow manually for test artifacts. Push a tag such as `v0
 
 ## Local macOS updates
 
-After changing the package version and lockfile, run `bash packaging/macos.sh` with dmgbuild installed. The script verifies the DMG before writing the local update manifest. Trend Wave 0.2.8 and newer check this manifest and the GitHub Releases feed. On macOS the update button installs and reopens an app in Applications when the local package passes validation. Other locations and GitHub downloads open the installer. CI skips the local manifest. Older apps can receive upgrades through a published GitHub release or a manual install.
+After changing the package version and lockfile, run `bash packaging/macos.sh` with dmgbuild installed. The script verifies the DMG, copies it to Application Support, and publishes the manifest atomically. Trend Wave 0.2.8 and newer check this manifest and the GitHub Releases feed. On macOS the update button installs and reopens an app in Applications when the local package passes validation. Published macOS releases install in place after verifying the GitHub asset digest, bundle identity, and bundle version. Windows opens the matching release download. CI skips the local manifest. Older apps can receive upgrades through a published GitHub release or a manual install.
 
 ## Smoke checks
 

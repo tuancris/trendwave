@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.13
+
+- Right-click saved tracks on macOS or Windows to remove them from an album or the library.
+- Check GitHub on startup and install verified macOS release updates in place.
+
+## 0.2.12
+
+- Install verified GitHub updates directly in Trend Wave on macOS.
+- Publish local DMGs under Application Support so updates no longer request Documents access.
+
 ## 0.2.11
 
 - Spool online audio to temporary files for bounded playback and export memory on macOS and Windows.
